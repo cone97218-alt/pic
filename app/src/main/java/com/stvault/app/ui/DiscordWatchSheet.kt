@@ -526,11 +526,11 @@ object DiscordWatchSheet {
                             }
                         )
                     })
-                    acts.add(SheetAction("重置本频道已看记录", "下次巡检将重新拉取近 7 天新帖") {
+                    acts.add(SheetAction("重置记录", "重拉近期新帖") {
                         repo.resetChannelSeen(ch.id)
                         callbacks.onDataChanged()
                         renderAll()
-                        Toast.makeText(ctx, "已重置「${ch.name}」的已看记录", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, "已重置", Toast.LENGTH_SHORT).show()
                     })
                     acts.add(SheetAction("移除频道", destructive = true) {
                         repo.removeChannel(ch.id)
@@ -559,8 +559,8 @@ object DiscordWatchSheet {
             btnTokenCfg.setOnClickListener {
                 VaultSheets.input(
                     ctx = ctx,
-                    title = "配置个人 Discord Token",
-                    message = "填写后，巡检将直接通过接口按发帖时间精准拉取每个频道最新 25 条帖子，无需跳转网页。\nToken 仅保存在本机，建议低频手动巡检；留空保存则恢复网页巡检。",
+                    title = "配置 Discord Token",
+                    message = "填写后，巡检将直连接口按发帖时间自动翻页拉到上次更新为止，无需跳转网页。\nToken 仅存本机，建议低频手动巡检；留空则恢复网页巡检。",
                     hint = "粘贴你的 Discord Token（留空可清除）",
                     initialValue = repo.getUserToken(),
                     confirmText = "保存"

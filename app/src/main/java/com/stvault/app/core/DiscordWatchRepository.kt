@@ -143,25 +143,39 @@ class DiscordWatchRepository private constructor(private val appContext: Context
             }
         }
 
-        // 1) Try Forum channel search sorted strictly by publish time DESC
-        val forumUrl = "https://discord.com/api/v9/channels/${ch.id}/threads/search?archived=false&sort_by=creation_time&sort_order=desc&limit=25"
-        val (fCode, fBody) = try {
-            executeGet(forumUrl)
-        } catch (e: Exception) {
-            return emptyList<ObservedPost>() to "网络异常：${e.message ?: "连接失败"}"
-        }
+        // Determine stop boundary: catch up to already-seen posts (or 7-day window).
+        // Brand-new channels (no seen history yet) only fetch 1 page to avoid flooding old threads.
+        val seenSet = ch.seenPostIds.toHashSet()
+        val isFirstTime = seenSet.isEmpty() && ch.lastMaxPostId == 0L
+        val maxPages = if (isFirstTime) 1 else 6 // up to 150 new posts per channel per sweep
+        val recentCutoff = System.currentTimeMillis() - RECENT_POST_WINDOW_MS
 
-        if (fCode == 401) {
-            return emptyList<ObservedPost>() to "TOKEN_INVALID"
-        }
-        if (fCode == 403) {
-            return emptyList<ObservedPost>() to "无权限访问频道「${ch.name}」(403)"
-        }
-        if (fCode == 200 && fBody.startsWith("{")) {
+        // 1) Try Forum channel search sorted strictly by publish time DESC, auto-paginating until caught up
+        val forumCollected = LinkedHashMap<String, ObservedPost>()
+        var forumOk = false
+        for (page in 0 until maxPages) {
+            val offset = page * 25
+            val forumUrl = "https://discord.com/api/v9/channels/${ch.id}/threads/search?archived=false&sort_by=creation_time&sort_order=desc&limit=25&offset=$offset"
+            val (fCode, fBody) = try {
+                executeGet(forumUrl)
+            } catch (e: Exception) {
+                if (forumCollected.isNotEmpty()) break
+                return emptyList<ObservedPost>() to "网络异常：${e.message ?: "连接失败"}"
+            }
+
+            if (fCode == 401) return emptyList<ObservedPost>() to "TOKEN_INVALID"
+            if (fCode == 403) return emptyList<ObservedPost>() to "无权限访问频道「${ch.name}」(403)"
+            if (fCode != 200 || !fBody.startsWith("{")) {
+                if (page == 0) break // not a forum channel -> fall through to text messages
+                else break
+            }
+
+            forumOk = true
             try {
                 val root = JSONObject(fBody)
                 val threads = root.optJSONArray("threads") ?: JSONArray()
                 val firstMsgs = root.optJSONArray("first_messages") ?: JSONArray()
+                val hasMore = root.optBoolean("has_more", false)
                 val authorByThread = HashMap<String, String>(firstMsgs.length())
                 for (i in 0 until firstMsgs.length()) {
                     val m = firstMsgs.optJSONObject(i) ?: continue
@@ -170,8 +184,8 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                     val aName = aObj.optString("global_name").trim().ifEmpty { aObj.optString("username").trim() }
                     if (tid.isNotEmpty() && aName.isNotEmpty()) authorByThread[tid] = aName
                 }
-                val out = ArrayList<ObservedPost>(threads.length())
                 val now = System.currentTimeMillis()
+                var reachedBoundary = false
                 for (i in 0 until threads.length()) {
                     val t = threads.optJSONObject(i) ?: continue
                     val tid = t.optString("id").trim()
@@ -185,68 +199,88 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                     } else {
                         "https://discord.com/channels/@me/$tid"
                     }
-                    out.add(
-                        ObservedPost(
-                            postId = tid,
-                            channelId = ch.id,
-                            channelName = ch.name,
-                            category = ch.category,
-                            title = title.take(140),
-                            author = author.take(40),
-                            url = postUrl,
-                            discoveredAt = realTs
-                        )
+                    forumCollected[tid] = ObservedPost(
+                        postId = tid,
+                        channelId = ch.id,
+                        channelName = ch.name,
+                        category = ch.category,
+                        title = title.take(140),
+                        author = author.take(40),
+                        url = postUrl,
+                        discoveredAt = realTs
                     )
+                    if (!isFirstTime && (tid in seenSet || (realTs > 0L && realTs < recentCutoff))) {
+                        reachedBoundary = true
+                    }
                 }
-                return out.sortedByDescending { it.postId.toLongOrNull() ?: 0L } to null
+                if (reachedBoundary || !hasMore || threads.length() < 25) break
+                if (page < maxPages - 1) {
+                    try { Thread.sleep(700L) } catch (_: InterruptedException) { break }
+                }
             } catch (_: Exception) {
-                // Fall through to text messages if JSON shape unexpected
+                break
             }
         }
-
-        // 2) Fallback: standard text / announcement channel messages
-        val msgUrl = "https://discord.com/api/v9/channels/${ch.id}/messages?limit=30"
-        val (mCode, mBody) = try {
-            executeGet(msgUrl)
-        } catch (e: Exception) {
-            return emptyList<ObservedPost>() to "网络异常：${e.message ?: "连接失败"}"
-        }
-        if (mCode == 401) return emptyList<ObservedPost>() to "TOKEN_INVALID"
-        if (mCode == 403) return emptyList<ObservedPost>() to "无权限访问频道「${ch.name}」(403)"
-        if (mCode != 200 || !mBody.startsWith("[")) {
-            return emptyList<ObservedPost>() to "拉取失败（HTTP $mCode）"
+        if (forumOk) {
+            return forumCollected.values.sortedByDescending { it.postId.toLongOrNull() ?: 0L } to null
         }
 
-        return try {
-            val arr = JSONArray(mBody)
-            val out = ArrayList<ObservedPost>(arr.length())
-            val now = System.currentTimeMillis()
-            for (i in 0 until arr.length()) {
-                val msg = arr.optJSONObject(i) ?: continue
-                val mid = msg.optString("id").trim()
-                if (mid.isEmpty()) continue
-                val atts = msg.optJSONArray("attachments")
-                val hasAtt = atts != null && atts.length() > 0
-                val rawText = msg.optString("content").trim()
-                val firstLine = rawText.lineSequence()
-                    .map { it.replace(Regex("\\s+"), " ").trim() }
-                    .firstOrNull { it.isNotEmpty() }
-                    .orEmpty()
-                    .ifEmpty {
-                        if (hasAtt) atts!!.optJSONObject(0)?.optString("filename").orEmpty().trim() else ""
+        // 2) Fallback: standard text / announcement channel messages with `before` pagination until caught up
+        val msgCollected = LinkedHashMap<String, ObservedPost>()
+        var beforeId = ""
+        val maxMsgPages = if (isFirstTime) 1 else 5
+        for (page in 0 until maxMsgPages) {
+            val msgUrl = buildString {
+                append("https://discord.com/api/v9/channels/${ch.id}/messages?limit=30")
+                if (beforeId.isNotEmpty()) append("&before=$beforeId")
+            }
+            val (mCode, mBody) = try {
+                executeGet(msgUrl)
+            } catch (e: Exception) {
+                if (msgCollected.isNotEmpty()) break
+                return emptyList<ObservedPost>() to "网络异常：${e.message ?: "连接失败"}"
+            }
+            if (mCode == 401) return emptyList<ObservedPost>() to "TOKEN_INVALID"
+            if (mCode == 403) return emptyList<ObservedPost>() to "无权限访问频道「${ch.name}」(403)"
+            if (mCode != 200 || !mBody.startsWith("[")) {
+                if (page == 0) return emptyList<ObservedPost>() to "拉取失败（HTTP $mCode）"
+                break
+            }
+            try {
+                val arr = JSONArray(mBody)
+                if (arr.length() == 0) break
+                val now = System.currentTimeMillis()
+                var reachedBoundary = false
+                var oldestInPage = ""
+                for (i in 0 until arr.length()) {
+                    val msg = arr.optJSONObject(i) ?: continue
+                    val mid = msg.optString("id").trim()
+                    if (mid.isEmpty()) continue
+                    oldestInPage = mid
+                    val realTs = snowflakeToEpochMs(mid).takeIf { it > 0L } ?: (now - i)
+                    if (!isFirstTime && (mid in seenSet || (realTs > 0L && realTs < recentCutoff))) {
+                        reachedBoundary = true
                     }
-                if (firstLine.isEmpty() || (!hasAtt && firstLine.length < 18)) continue
-                val aObj = msg.optJSONObject("author")
-                val author = aObj?.optString("global_name")?.trim().orEmpty()
-                    .ifEmpty { aObj?.optString("username")?.trim().orEmpty() }
-                val realTs = snowflakeToEpochMs(mid).takeIf { it > 0L } ?: (now - i)
-                val postUrl = if (ch.guildId.isNotEmpty()) {
-                    "https://discord.com/channels/${ch.guildId}/${ch.id}/$mid"
-                } else {
-                    ch.url
-                }
-                out.add(
-                    ObservedPost(
+                    val atts = msg.optJSONArray("attachments")
+                    val hasAtt = atts != null && atts.length() > 0
+                    val rawText = msg.optString("content").trim()
+                    val firstLine = rawText.lineSequence()
+                        .map { it.replace(Regex("\\s+"), " ").trim() }
+                        .firstOrNull { it.isNotEmpty() }
+                        .orEmpty()
+                        .ifEmpty {
+                            if (hasAtt) atts!!.optJSONObject(0)?.optString("filename").orEmpty().trim() else ""
+                        }
+                    if (firstLine.isEmpty() || (!hasAtt && firstLine.length < 18)) continue
+                    val aObj = msg.optJSONObject("author")
+                    val author = aObj?.optString("global_name")?.trim().orEmpty()
+                        .ifEmpty { aObj?.optString("username")?.trim().orEmpty() }
+                    val postUrl = if (ch.guildId.isNotEmpty()) {
+                        "https://discord.com/channels/${ch.guildId}/${ch.id}/$mid"
+                    } else {
+                        ch.url
+                    }
+                    msgCollected[mid] = ObservedPost(
                         postId = mid,
                         channelId = ch.id,
                         channelName = ch.name,
@@ -256,12 +290,18 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                         url = postUrl,
                         discoveredAt = realTs
                     )
-                )
+                }
+                if (reachedBoundary || arr.length() < 30 || oldestInPage.isEmpty() || oldestInPage == beforeId) break
+                beforeId = oldestInPage
+                if (page < maxMsgPages - 1) {
+                    try { Thread.sleep(700L) } catch (_: InterruptedException) { break }
+                }
+            } catch (e: Exception) {
+                if (page == 0) return emptyList<ObservedPost>() to "解析失败：${e.message}"
+                break
             }
-            out.sortedByDescending { it.postId.toLongOrNull() ?: 0L } to null
-        } catch (e: Exception) {
-            emptyList<ObservedPost>() to "解析失败：${e.message}"
         }
+        return msgCollected.values.sortedByDescending { it.postId.toLongOrNull() ?: 0L } to null
     }
 
     private fun ensureLoadedLocked() {
