@@ -578,7 +578,10 @@ class MainActivity : AppCompatActivity() {
         binding.wsCharacters.rvCharacters.layoutManager = GridLayoutManager(this, 2)
         charactersAdapter = CharactersAdapter(
             libRepo = libRepo,
-            onClick = { c -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_CHARACTER, c.id) },
+            onClick = { c ->
+                val q = binding.wsCharacters.etCharSearch.text?.toString()?.trim().orEmpty()
+                ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_CHARACTER, c.id, searchQuery = q)
+            },
             onLongClick = { c -> showCharacterActionMenu(c) },
             onToggleSelect = { id -> toggleBatchSelection(id) }
         )
@@ -614,7 +617,10 @@ class MainActivity : AppCompatActivity() {
         // 3. World Books
         binding.wsWorldBooks.rvWorldBooks.layoutManager = LinearLayoutManager(this)
         worldBooksAdapter = WorldBooksAdapter(
-            onClick = { w -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_WORLDBOOK, w.id) },
+            onClick = { w ->
+                val q = binding.wsWorldBooks.etWbSearch.text?.toString()?.trim().orEmpty()
+                ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_WORLDBOOK, w.id, searchQuery = q)
+            },
             onDeleteClick = { w -> confirmDeleteWorldBook(w) },
             onToggleSelect = { id -> toggleBatchSelection(id) },
             onLongClick = { w -> showWorldBookActionMenu(w) }
@@ -644,7 +650,10 @@ class MainActivity : AppCompatActivity() {
         // 4. Presets
         binding.wsPresets.rvPresets.layoutManager = LinearLayoutManager(this)
         presetsAdapter = PresetsAdapter(
-            onClick = { p -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_PRESET, p.id) },
+            onClick = { p ->
+                val q = binding.wsPresets.etPresetSearch.text?.toString()?.trim().orEmpty()
+                ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_PRESET, p.id, searchQuery = q)
+            },
             onDeleteClick = { p -> confirmDeletePreset(p) },
             onToggleSelect = { id -> toggleBatchSelection(id) },
             onLongClick = { p -> showPresetActionMenu(p) }
@@ -815,9 +824,9 @@ class MainActivity : AppCompatActivity() {
         drawerSearchAdapter = DrawerGlobalSearchAdapter { hit ->
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             when (hit.module) {
-                "characters" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_CHARACTER, hit.id)
-                "worldbooks" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_WORLDBOOK, hit.id)
-                "presets" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_PRESET, hit.id)
+                "characters" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_CHARACTER, hit.id, hit.targetTab, hit.targetKey)
+                "worldbooks" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_WORLDBOOK, hit.id, hit.targetTab, hit.targetKey)
+                "presets" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_PRESET, hit.id, hit.targetTab, hit.targetKey)
                 "themes" -> repo.getSourceById(hit.id)?.let { showSourceDetailDialog(it) }
                 "backgrounds" -> bgRepo.getById(hit.id)?.let { showBgActionMenu(it) }
                 "components" -> libRepo.getComponentById(hit.id)?.let { showComponentDetailDialog(it) }

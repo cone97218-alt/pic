@@ -74,6 +74,11 @@ class ResourceDetailActivity : AppCompatActivity() {
     private var detailSearchQuery: String = ""
     private var searchDebounceJob: Job? = null
     private val collapsedPresetGroups = HashSet<String>()
+    private val tabScrollPositions = HashMap<String, Pair<Int, Int>>()
+
+    private var pendingTargetTab: String = ""
+    private var pendingTargetKey: String = ""
+    private var pendingSearchQuery: String = ""
 
     private val codeEditorLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -123,6 +128,9 @@ class ResourceDetailActivity : AppCompatActivity() {
 
         resType = intent.getStringExtra(EXTRA_TYPE) ?: ""
         resId = intent.getStringExtra(EXTRA_ID) ?: ""
+        pendingTargetTab = intent.getStringExtra(EXTRA_TARGET_TAB) ?: ""
+        pendingTargetKey = intent.getStringExtra(EXTRA_TARGET_KEY) ?: ""
+        pendingSearchQuery = intent.getStringExtra(EXTRA_SEARCH_QUERY) ?: ""
 
         detailAdapter = DetailItemsAdapter(editorialStyle) { raw, onDone ->
             lifecycleScope.launch {
@@ -503,14 +511,18 @@ class ResourceDetailActivity : AppCompatActivity() {
             if (totalScripts > 0) tabs.add("scripts" to "脚本 ($totalScripts)")
             if (rec.urls.isNotEmpty()) tabs.add("urls" to "图床 (${rec.urls.size})")
 
-            activeTabKey = "overview"
+            tabScrollPositions.clear()
+            val (initTab, initKey) = consumePendingNavigation("overview", tabs.map { it.first })
+            activeTabKey = initTab
             setupHeaderTabs(tabs, activeTabKey) { key ->
+                if (key == activeTabKey) return@setupHeaderTabs
+                saveCurrentTabScroll()
                 activeTabKey = key
                 binding.detailSearchBox.visibility = if (key == "book") View.VISIBLE else View.GONE
-                rebuildCurrentList()
+                rebuildCurrentList(restoreScroll = true)
             }
-            binding.detailSearchBox.visibility = View.GONE
-            rebuildCurrentList()
+            binding.detailSearchBox.visibility = if (activeTabKey == "book") View.VISIBLE else View.GONE
+            rebuildCurrentList(targetKeyToLocate = initKey)
         }
     }
 
@@ -578,14 +590,18 @@ class ResourceDetailActivity : AppCompatActivity() {
                 "selective" to "触发 (${entries.count { !it.constant && it.enabled }})",
                 "disabled" to "禁用 (${entries.count { !it.enabled }})"
             )
-            activeTabKey = "all"
+            tabScrollPositions.clear()
+            val (initTab, initKey) = consumePendingNavigation("all", tabs.map { it.first })
+            activeTabKey = initTab
             setupHeaderTabs(tabs, activeTabKey) { key ->
+                if (key == activeTabKey) return@setupHeaderTabs
+                saveCurrentTabScroll()
                 activeTabKey = key
-                rebuildCurrentList()
+                rebuildCurrentList(restoreScroll = true)
             }
             binding.detailSearchBox.visibility = View.VISIBLE
             binding.etDetailSearch.hint = "搜索条目名称、关键词或正文..."
-            rebuildCurrentList()
+            rebuildCurrentList(targetKeyToLocate = initKey)
         }
     }
 
@@ -643,22 +659,86 @@ class ResourceDetailActivity : AppCompatActivity() {
             if (scriptCount > 0) {
                 tabs.add("scripts" to "脚本 ($scriptCount)")
             }
-            activeTabKey = "prompts"
+            tabScrollPositions.clear()
+            val (initTab, initKey) = consumePendingNavigation("prompts", tabs.map { it.first })
+            if (initTab == "prompts" && initKey.isNotEmpty()) {
+                val gid = parsed?.promptGroupMap?.get(initKey)
+                if (gid != null) collapsedPresetGroups.remove(gid)
+            }
+            activeTabKey = initTab
             setupHeaderTabs(tabs, activeTabKey) { key ->
+                if (key == activeTabKey) return@setupHeaderTabs
+                saveCurrentTabScroll()
                 activeTabKey = key
                 binding.detailSearchBox.visibility = if (key == "prompts" || key == "sent" || key == "unlinked") View.VISIBLE else View.GONE
-                rebuildCurrentList()
+                rebuildCurrentList(restoreScroll = true)
             }
-            binding.detailSearchBox.visibility = View.VISIBLE
+            binding.detailSearchBox.visibility = if (activeTabKey == "prompts" || activeTabKey == "sent" || activeTabKey == "unlinked") View.VISIBLE else View.GONE
             binding.etDetailSearch.hint = "搜索提示词名称或正文..."
-            rebuildCurrentList()
+            rebuildCurrentList(targetKeyToLocate = initKey)
         }
     }
 
     // ==================== VIRTUALIZED LIST BUILDER (OFF MAIN THREAD) ====================
 
-    private fun rebuildCurrentList() {
+    private suspend fun consumePendingNavigation(defaultTab: String, availableTabs: List<String>): Pair<String, String> {
+        var tTab = pendingTargetTab
+        var tKey = pendingTargetKey
+        val q = pendingSearchQuery
+        pendingTargetTab = ""
+        pendingTargetKey = ""
+        pendingSearchQuery = ""
+        if (tKey.isEmpty() && q.length >= 2) {
+            val match = withContext(Dispatchers.IO) {
+                libRepo.findFirstMatchInResource(resType, resId, q)
+            }
+            if (match != null) {
+                if (tTab.isEmpty()) tTab = match.targetTab
+                tKey = match.targetKey
+            }
+        }
+        val chosenTab = if (tTab.isNotEmpty() && tTab in availableTabs) tTab else defaultTab
+        return chosenTab to tKey
+    }
+
+    private fun saveCurrentTabScroll() {
+        val key = activeTabKey
+        if (key.isEmpty()) return
+        val lm = binding.rvDetail.layoutManager as? LinearLayoutManager ?: return
+        val firstPos = lm.findFirstVisibleItemPosition()
+        if (firstPos == RecyclerView.NO_POSITION) return
+        val firstView = lm.findViewByPosition(firstPos)
+        val offset = if (firstView != null) firstView.top - binding.rvDetail.paddingTop else 0
+        tabScrollPositions[key] = firstPos to offset
+    }
+
+    private fun restoreTabScroll(tabKey: String) {
+        val saved = tabScrollPositions[tabKey]
+        binding.rvDetail.post {
+            val lm = binding.rvDetail.layoutManager as? LinearLayoutManager ?: return@post
+            if (saved != null) {
+                lm.scrollToPositionWithOffset(saved.first, saved.second)
+            } else {
+                lm.scrollToPositionWithOffset(0, 0)
+            }
+        }
+    }
+
+    private fun findTargetPosition(items: List<DetailItem>, targetKey: String): Int {
+        if (targetKey.isEmpty()) return -1
+        val byEntryKey = items.indexOfFirst { it is DetailItem.CollapsibleEntry && it.entryKey == targetKey }
+        if (byEntryKey >= 0) return byEntryKey
+        if (targetKey.startsWith("greet:")) {
+            val greetIdx = targetKey.removePrefix("greet:").toIntOrNull() ?: return -1
+            val expectedTitle = if (greetIdx == 0) "开场白" else "备用开场白 #$greetIdx"
+            return items.indexOfFirst { it is DetailItem.TextBlock && it.title == expectedTitle }
+        }
+        return -1
+    }
+
+    private fun rebuildCurrentList(restoreScroll: Boolean = false, targetKeyToLocate: String = "") {
         val q = detailSearchQuery.lowercase()
+        val tabAtCall = activeTabKey
         lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) {
                 when (resType) {
@@ -668,7 +748,19 @@ class ResourceDetailActivity : AppCompatActivity() {
                     else -> emptyList()
                 }
             }
-            detailAdapter.submitList(items)
+            if (activeTabKey != tabAtCall) return@launch
+            val targetPos = findTargetPosition(items, targetKeyToLocate)
+            detailAdapter.submitList(
+                items,
+                preExpandedPos = if (targetPos >= 0 && items[targetPos] is DetailItem.CollapsibleEntry) targetPos else null
+            )
+            if (targetPos >= 0) {
+                binding.rvDetail.post {
+                    (binding.rvDetail.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(targetPos, 48)
+                }
+            } else if (restoreScroll) {
+                restoreTabScroll(tabAtCall)
+            }
         }
     }
 
@@ -793,6 +885,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                             subtitle = "正则 · ${r.findRegex.take(60)}",
                             body = "查找正则：\n${r.findRegex}\n\n替换内容：\n${r.replaceString}",
                             dotColor = dot,
+                            entryKey = "rx:${r.name}",
                             onPreview = {
                                 ComponentPreviewActivity.openRegex(
                                     this, r.name, r.findRegex, r.replaceString, r.rawJson, parsed.firstMes
@@ -816,6 +909,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                             subtitle = h.info.ifBlank { "酒馆助手脚本" },
                             body = body,
                             dotColor = dot,
+                            entryKey = "hs:${h.name}",
                             onPreview = {
                                 ComponentPreviewActivity.openHelper(this, h.name, h.content, h.rawJson)
                             }
@@ -1056,6 +1150,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                             subtitle = r.findRegex.take(70),
                             body = "查找正则：\n${r.findRegex}\n\n替换内容：\n${r.replaceString}",
                             dotColor = dot,
+                            entryKey = "rx:${r.name}",
                             onPreview = {
                                 ComponentPreviewActivity.openRegex(this, r.name, r.findRegex, r.replaceString, r.rawJson)
                             }
@@ -1077,6 +1172,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                             subtitle = h.info.ifBlank { "酒馆助手脚本" },
                             body = body,
                             dotColor = dot,
+                            entryKey = "hs:${h.name}",
                             onPreview = {
                                 ComponentPreviewActivity.openHelper(this, h.name, h.content, h.rawJson)
                             }
@@ -1179,6 +1275,7 @@ class ResourceDetailActivity : AppCompatActivity() {
 
     private fun jumpToPresetPrompt(identifier: String) {
         val parsed = currentParsedPreset ?: return
+        saveCurrentTabScroll()
         val gid = parsed.promptGroupMap[identifier]
         if (gid != null) collapsedPresetGroups.remove(gid)
         if (detailSearchQuery.isNotEmpty()) {
@@ -1256,6 +1353,7 @@ class ResourceDetailActivity : AppCompatActivity() {
             body = e.content.ifBlank { "（空条目）" },
             dotColor = dot,
             dimmed = !e.enabled,
+            entryKey = "wb:${e.uid}",
             onEdit = onEdit
         )
     }
@@ -1906,6 +2004,9 @@ class ResourceDetailActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_TYPE = "res_type"
         const val EXTRA_ID = "res_id"
+        const val EXTRA_TARGET_TAB = "target_tab"
+        const val EXTRA_TARGET_KEY = "target_key"
+        const val EXTRA_SEARCH_QUERY = "search_query"
         const val TYPE_CHARACTER = "character"
         const val TYPE_WORLDBOOK = "worldbook"
         const val TYPE_PRESET = "preset"
@@ -1916,10 +2017,20 @@ class ResourceDetailActivity : AppCompatActivity() {
         private const val MAX_DETAIL_TEXT_CHARS = 20_000
         private const val GREETING_PREVIEW_CHARS = 500
 
-        fun open(context: Context, type: String, id: String) {
+        fun open(
+            context: Context,
+            type: String,
+            id: String,
+            targetTab: String = "",
+            targetKey: String = "",
+            searchQuery: String = ""
+        ) {
             context.startActivity(Intent(context, ResourceDetailActivity::class.java).apply {
                 putExtra(EXTRA_TYPE, type)
                 putExtra(EXTRA_ID, id)
+                if (targetTab.isNotEmpty()) putExtra(EXTRA_TARGET_TAB, targetTab)
+                if (targetKey.isNotEmpty()) putExtra(EXTRA_TARGET_KEY, targetKey)
+                if (searchQuery.isNotEmpty()) putExtra(EXTRA_SEARCH_QUERY, searchQuery)
             })
         }
     }

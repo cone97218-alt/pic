@@ -499,14 +499,24 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         val id: String,
         val title: String,
         val subtitle: String,
-        val badge: String
+        val badge: String,
+        val targetTab: String = "",
+        val targetKey: String = ""
+    )
+
+    data class ContentMatchResult(
+        val reason: String,
+        val targetTab: String,
+        val targetKey: String
     )
 
     private data class SearchSection(
         val label: String,
         val text: String,
         val lower: String,
-        val nameOnly: Boolean = false
+        val nameOnly: Boolean = false,
+        val targetTab: String = "",
+        val targetKey: String = ""
     )
 
     private data class CachedSearchDoc(
@@ -523,10 +533,17 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         }
     }
 
-    private fun addSection(list: MutableList<SearchSection>, label: String, raw: String?, nameOnly: Boolean = false) {
+    private fun addSection(
+        list: MutableList<SearchSection>,
+        label: String,
+        raw: String?,
+        nameOnly: Boolean = false,
+        targetTab: String = "",
+        targetKey: String = ""
+    ) {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return
-        list.add(SearchSection(label, text, text.lowercase(), nameOnly))
+        list.add(SearchSection(label, text, text.lowercase(), nameOnly, targetTab, targetKey))
     }
 
     private fun extractSnippet(text: String, lower: String, q: String): String {
@@ -540,18 +557,33 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         return "$prefix$raw$suffix"
     }
 
-    private fun matchSections(sections: List<SearchSection>, q: String): String? {
+    private fun matchSectionsWithTarget(sections: List<SearchSection>, q: String): ContentMatchResult? {
         for (sec in sections) {
             if (sec.lower.contains(q)) {
-                return if (sec.nameOnly) {
+                val reason = if (sec.nameOnly) {
                     "${sec.label}：${sec.text.take(36)}"
                 } else {
                     val snip = extractSnippet(sec.text, sec.lower, q)
                     if (snip.isNotEmpty()) "${sec.label}：$snip" else sec.label
                 }
+                return ContentMatchResult(reason, sec.targetTab, sec.targetKey)
             }
         }
         return null
+    }
+
+    private fun matchSections(sections: List<SearchSection>, q: String): String? =
+        matchSectionsWithTarget(sections, q)?.reason
+
+    fun findFirstMatchInResource(module: String, id: String, query: String): ContentMatchResult? {
+        val q = query.trim().lowercase()
+        if (q.length < 2) return null
+        return when (module) {
+            "preset" -> getPresetById(id)?.let { matchSectionsWithTarget(getPresetSearchDoc(it), q) }
+            "worldbook" -> getWorldBookById(id)?.let { matchSectionsWithTarget(getWorldBookSearchDoc(it), q) }
+            "character" -> getCharacterById(id)?.let { matchSectionsWithTarget(getCharacterSearchDoc(it), q) }
+            else -> null
+        }
     }
 
     private fun getCharacterSearchDoc(c: CharacterRecord): List<SearchSection> {
@@ -562,29 +594,30 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
         val parsed = parseCharacterDetail(c) ?: return emptyList()
         val secs = mutableListOf<SearchSection>()
-        addSection(secs, "命中人设", parsed.description)
-        addSection(secs, "命中性格", parsed.personality)
-        addSection(secs, "命中场景", parsed.scenario)
-        addSection(secs, "命中开场白", parsed.firstMes)
+        addSection(secs, "命中人设", parsed.description, targetTab = "overview")
+        addSection(secs, "命中性格", parsed.personality, targetTab = "overview")
+        addSection(secs, "命中场景", parsed.scenario, targetTab = "overview")
+        addSection(secs, "命中开场白", parsed.firstMes, targetTab = "greetings", targetKey = "greet:0")
         parsed.alternateGreetings.forEachIndexed { idx, g ->
-            addSection(secs, "命中备用开场白#${idx + 1}", g)
+            addSection(secs, "命中备用开场白#${idx + 1}", g, targetTab = "greetings", targetKey = "greet:${idx + 1}")
         }
-        addSection(secs, "命中对话示例", parsed.mesExample)
-        addSection(secs, "命中作者备注", parsed.creatorNotes)
-        addSection(secs, "命中系统提示词", parsed.systemPrompt)
+        addSection(secs, "命中对话示例", parsed.mesExample, targetTab = "overview")
+        addSection(secs, "命中作者备注", parsed.creatorNotes, targetTab = "overview")
+        addSection(secs, "命中系统提示词", parsed.systemPrompt, targetTab = "overview")
         parsed.embeddedWorldBook?.entries?.forEach { e ->
             val eName = e.title.ifBlank { e.keys.firstOrNull().orEmpty() }.take(18)
             val tag = if (eName.isNotEmpty()) "命中内嵌世界书「$eName」" else "命中内嵌世界书"
-            addSection(secs, tag, e.title, nameOnly = true)
-            if (e.keys.isNotEmpty()) addSection(secs, tag, e.keys.joinToString(", "))
-            addSection(secs, tag, e.content)
+            val eKey = "wb:${e.uid}"
+            addSection(secs, tag, e.title, nameOnly = true, targetTab = "book", targetKey = eKey)
+            if (e.keys.isNotEmpty()) addSection(secs, tag, e.keys.joinToString(", "), targetTab = "book", targetKey = eKey)
+            addSection(secs, tag, e.content, targetTab = "book", targetKey = eKey)
         }
         // Only match embedded regex/helper names, never their code
         parsed.embeddedRegexScripts.forEach { rx ->
-            addSection(secs, "命中内置正则", rx.name, nameOnly = true)
+            addSection(secs, "命中内置正则", rx.name, nameOnly = true, targetTab = "scripts", targetKey = "rx:${rx.name}")
         }
         parsed.embeddedHelperScripts.forEach { hs ->
-            addSection(secs, "命中内置脚本", hs.name, nameOnly = true)
+            addSection(secs, "命中内置脚本", hs.name, nameOnly = true, targetTab = "scripts", targetKey = "hs:${hs.name}")
         }
         trimSearchCacheIfNeeded()
         searchDocCache[key] = CachedSearchDoc(lm, secs)
@@ -602,9 +635,10 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         parsed.entries.forEach { e ->
             val eName = e.title.ifBlank { e.keys.firstOrNull().orEmpty() }.take(18)
             val tag = if (eName.isNotEmpty()) "命中条目「$eName」" else "命中条目"
-            addSection(secs, tag, e.title, nameOnly = true)
-            if (e.keys.isNotEmpty()) addSection(secs, tag, e.keys.joinToString(", "))
-            addSection(secs, tag, e.content)
+            val eKey = "wb:${e.uid}"
+            addSection(secs, tag, e.title, nameOnly = true, targetTab = "all", targetKey = eKey)
+            if (e.keys.isNotEmpty()) addSection(secs, tag, e.keys.joinToString(", "), targetTab = "all", targetKey = eKey)
+            addSection(secs, tag, e.content, targetTab = "all", targetKey = eKey)
         }
         trimSearchCacheIfNeeded()
         searchDocCache[key] = CachedSearchDoc(lm, secs)
@@ -622,15 +656,16 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         parsed.prompts.forEach { pr ->
             val pName = pr.name.take(18)
             val tag = if (pName.isNotEmpty()) "命中提示词「$pName」" else "命中提示词"
-            addSection(secs, tag, pr.name, nameOnly = true)
-            addSection(secs, tag, pr.content)
+            val tab = if (pr.linked) "prompts" else "unlinked"
+            addSection(secs, tag, pr.name, nameOnly = true, targetTab = tab, targetKey = pr.identifier)
+            addSection(secs, tag, pr.content, targetTab = tab, targetKey = pr.identifier)
         }
         // Embedded regex & TavernHelper inside presets: match names only, skip code
         parsed.embeddedRegexScripts.forEach { rx ->
-            addSection(secs, "命中内置正则", rx.name, nameOnly = true)
+            addSection(secs, "命中内置正则", rx.name, nameOnly = true, targetTab = "scripts", targetKey = "rx:${rx.name}")
         }
         parsed.embeddedHelperScripts.forEach { hs ->
-            addSection(secs, "命中内置脚本", hs.name, nameOnly = true)
+            addSection(secs, "命中内置脚本", hs.name, nameOnly = true, targetTab = "scripts", targetKey = "hs:${hs.name}")
         }
         trimSearchCacheIfNeeded()
         searchDocCache[key] = CachedSearchDoc(lm, secs)
@@ -802,9 +837,9 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         for (p in getAllPresets()) {
             if (!isActiveCheck() || extra.size >= maxAdded) return extra
             if ("presets:${p.id}" in alreadyHitKeys) continue
-            val reason = matchSections(getPresetSearchDoc(p), q)
-            if (reason != null) {
-                extra.add(GlobalSearchHit("presets", p.id, p.name, reason, "预设"))
+            val m = matchSectionsWithTarget(getPresetSearchDoc(p), q)
+            if (m != null) {
+                extra.add(GlobalSearchHit("presets", p.id, p.name, m.reason, "预设", m.targetTab, m.targetKey))
             }
         }
 
@@ -812,9 +847,9 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         for (w in getAllWorldBooks()) {
             if (!isActiveCheck() || extra.size >= maxAdded) return extra
             if ("worldbooks:${w.id}" in alreadyHitKeys) continue
-            val reason = matchSections(getWorldBookSearchDoc(w), q)
-            if (reason != null) {
-                extra.add(GlobalSearchHit("worldbooks", w.id, w.name, reason, "世界书"))
+            val m = matchSectionsWithTarget(getWorldBookSearchDoc(w), q)
+            if (m != null) {
+                extra.add(GlobalSearchHit("worldbooks", w.id, w.name, m.reason, "世界书", m.targetTab, m.targetKey))
             }
         }
 
@@ -823,9 +858,9 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             if (!isActiveCheck() || extra.size >= maxAdded) return extra
             if (comp.type != "doc" && comp.type != "qr") continue
             if ("components:${comp.id}" in alreadyHitKeys) continue
-            val reason = matchSections(getComponentSearchDoc(comp), q)
-            if (reason != null) {
-                extra.add(GlobalSearchHit("components", comp.id, comp.name, reason, componentBadge(comp.type)))
+            val m = matchSectionsWithTarget(getComponentSearchDoc(comp), q)
+            if (m != null) {
+                extra.add(GlobalSearchHit("components", comp.id, comp.name, m.reason, componentBadge(comp.type)))
             }
         }
 
@@ -833,9 +868,9 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         for (c in getAllCharacters()) {
             if (!isActiveCheck() || extra.size >= maxAdded) return extra
             if ("characters:${c.id}" in alreadyHitKeys) continue
-            val reason = matchSections(getCharacterSearchDoc(c), q)
-            if (reason != null) {
-                extra.add(GlobalSearchHit("characters", c.id, c.name, reason, "角色卡"))
+            val m = matchSectionsWithTarget(getCharacterSearchDoc(c), q)
+            if (m != null) {
+                extra.add(GlobalSearchHit("characters", c.id, c.name, m.reason, "角色卡", m.targetTab, m.targetKey))
             }
         }
 
