@@ -33,6 +33,10 @@ import java.util.Locale
  */
 object DiscordWatchSheet {
 
+    private var lastFeedScrollPos: Int = 0
+    private var lastFeedScrollOffset: Int = 0
+    private var lastFeedCategory: String = "全部"
+
     interface Callbacks {
         fun onStartSweep(categoryFilter: String)
         fun onAddCurrentChannel()
@@ -98,7 +102,7 @@ object DiscordWatchSheet {
             0, 1 -> initialTab
             else -> if (repo.getChannels().isEmpty()) 1 else 0
         }
-        var activeCategory = initialCategory
+        var activeCategory = if (initialCategory != "全部") initialCategory else lastFeedCategory
 
         // Header: Title + Segmented [新帖 | 频道]
         val header = LinearLayout(ctx).apply {
@@ -615,6 +619,9 @@ object DiscordWatchSheet {
                     setOnClickListener {
                         if (activeCategory != cat) {
                             activeCategory = cat
+                            lastFeedCategory = cat
+                            lastFeedScrollPos = 0
+                            lastFeedScrollOffset = 0
                             renderAll()
                         }
                     }
@@ -646,15 +653,38 @@ object DiscordWatchSheet {
                     emptyBox.visibility = View.GONE
                 }
 
-                val hasUnreadInScope = filtered.any { !it.read }
-                val hasReadInScope = filtered.any { it.read }
+                val unreadCount = filtered.count { !it.read }
+                val readCount = filtered.count { it.read }
+                val hasUnreadInScope = unreadCount > 0
+                val hasReadInScope = readCount > 0
                 btnSecondary.text = when {
+                    hasUnreadInScope && hasReadInScope -> "已读 ▾"
                     hasUnreadInScope -> "全部已读"
                     hasReadInScope -> "清空已读"
                     else -> "+ 追当前频道"
                 }
                 btnSecondary.setOnClickListener {
                     when {
+                        hasUnreadInScope && hasReadInScope -> {
+                            VaultSheets.actionList(
+                                ctx = ctx,
+                                title = "已读管理",
+                                actions = listOf(
+                                    SheetAction("清空已读（$readCount 条）", "保留其余 $unreadCount 条未读") {
+                                        repo.clearReadPosts()
+                                        lastFeedScrollPos = 0
+                                        lastFeedScrollOffset = 0
+                                        callbacks.onDataChanged()
+                                        renderAll()
+                                    },
+                                    SheetAction("全部已读（$unreadCount 条）", "标记当前分组所有新帖为已读") {
+                                        repo.markAllRead(activeCategory)
+                                        callbacks.onDataChanged()
+                                        renderAll()
+                                    }
+                                )
+                            )
+                        }
                         hasUnreadInScope -> {
                             repo.markAllRead(activeCategory)
                             callbacks.onDataChanged()
@@ -662,6 +692,8 @@ object DiscordWatchSheet {
                         }
                         hasReadInScope -> {
                             repo.clearReadPosts()
+                            lastFeedScrollPos = 0
+                            lastFeedScrollOffset = 0
                             callbacks.onDataChanged()
                             renderAll()
                         }
@@ -728,28 +760,62 @@ object DiscordWatchSheet {
             }
         }
 
+        fun saveFeedScrollPosition() {
+            if (activeTab != 0) return
+            val lm = recycler.layoutManager as? LinearLayoutManager ?: return
+            val pos = lm.findFirstVisibleItemPosition()
+            if (pos != RecyclerView.NO_POSITION) {
+                val firstView = lm.findViewByPosition(pos)
+                lastFeedScrollPos = pos
+                lastFeedScrollOffset = if (firstView != null) firstView.top - recycler.paddingTop else 0
+                lastFeedCategory = activeCategory
+            }
+        }
+
+        fun restoreFeedScrollPosition() {
+            if (activeTab != 0 || lastFeedScrollPos <= 0 || feedItems.isEmpty()) return
+            val targetPos = lastFeedScrollPos.coerceAtMost(feedItems.lastIndex)
+            val targetOffset = lastFeedScrollOffset
+            recycler.post {
+                (recycler.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(targetPos, targetOffset)
+            }
+        }
+
+        recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    saveFeedScrollPosition()
+                }
+            }
+        })
+
         tabFeedBtn.setOnClickListener {
             if (activeTab != 0) {
                 activeTab = 0
                 renderAll()
+                restoreFeedScrollPosition()
             }
         }
         tabChanBtn.setOnClickListener {
             if (activeTab != 1) {
+                saveFeedScrollPosition()
                 activeTab = 1
                 renderAll()
             }
         }
 
         renderAll()
+        restoreFeedScrollPosition()
 
         sheet.setContentView(root)
+        sheet.setOnDismissListener { saveFeedScrollPosition() }
         sheet.setOnShowListener {
             val bs = sheet.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
             bs?.setBackgroundColor(Color.TRANSPARENT)
             if (bs != null) {
                 BottomSheetBehavior.from(bs).state = BottomSheetBehavior.STATE_EXPANDED
             }
+            restoreFeedScrollPosition()
         }
         sheet.show()
     }
