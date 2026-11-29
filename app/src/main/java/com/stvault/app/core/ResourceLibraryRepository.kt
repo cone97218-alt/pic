@@ -20,6 +20,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class ResourceLibraryRepository private constructor(private val appContext: Context) {
@@ -494,30 +495,241 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
     }
 
     data class GlobalSearchHit(
-        val module: String, // "themes" | "characters" | "worldbooks" | "presets" | "components"
+        val module: String, // "themes" | "backgrounds" | "characters" | "worldbooks" | "presets" | "components"
         val id: String,
         val title: String,
         val subtitle: String,
         val badge: String
     )
 
-    fun searchGlobal(query: String, vaultRepo: VaultRepository): List<GlobalSearchHit> {
+    private data class SearchSection(
+        val label: String,
+        val text: String,
+        val lower: String,
+        val nameOnly: Boolean = false
+    )
+
+    private data class CachedSearchDoc(
+        val lastModified: Long,
+        val sections: List<SearchSection>
+    )
+
+    private val searchDocCache = ConcurrentHashMap<String, CachedSearchDoc>()
+
+    private fun trimSearchCacheIfNeeded() {
+        if (searchDocCache.size > 450) {
+            val keys = searchDocCache.keys.take(150)
+            for (k in keys) searchDocCache.remove(k)
+        }
+    }
+
+    private fun addSection(list: MutableList<SearchSection>, label: String, raw: String?, nameOnly: Boolean = false) {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return
+        list.add(SearchSection(label, text, text.lowercase(), nameOnly))
+    }
+
+    private fun extractSnippet(text: String, lower: String, q: String): String {
+        val idx = lower.indexOf(q)
+        if (idx < 0) return ""
+        val start = (idx - 12).coerceAtLeast(0)
+        val end = (idx + q.length + 22).coerceAtMost(text.length)
+        val raw = text.substring(start, end).replace(Regex("\\s+"), " ").trim()
+        val prefix = if (start > 0) "…" else ""
+        val suffix = if (end < text.length) "…" else ""
+        return "$prefix$raw$suffix"
+    }
+
+    private fun matchSections(sections: List<SearchSection>, q: String): String? {
+        for (sec in sections) {
+            if (sec.lower.contains(q)) {
+                return if (sec.nameOnly) {
+                    "${sec.label}：${sec.text.take(36)}"
+                } else {
+                    val snip = extractSnippet(sec.text, sec.lower, q)
+                    if (snip.isNotEmpty()) "${sec.label}：$snip" else sec.label
+                }
+            }
+        }
+        return null
+    }
+
+    private fun getCharacterSearchDoc(c: CharacterRecord): List<SearchSection> {
+        val f = getCharacterFile(c)
+        if (!f.exists()) return emptyList()
+        val lm = f.lastModified()
+        val key = "char:${c.id}"
+        searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
+        val parsed = parseCharacterDetail(c) ?: return emptyList()
+        val secs = mutableListOf<SearchSection>()
+        addSection(secs, "命中人设", parsed.description)
+        addSection(secs, "命中性格", parsed.personality)
+        addSection(secs, "命中场景", parsed.scenario)
+        addSection(secs, "命中开场白", parsed.firstMes)
+        parsed.alternateGreetings.forEachIndexed { idx, g ->
+            addSection(secs, "命中备用开场白#${idx + 1}", g)
+        }
+        addSection(secs, "命中对话示例", parsed.mesExample)
+        addSection(secs, "命中作者备注", parsed.creatorNotes)
+        addSection(secs, "命中系统提示词", parsed.systemPrompt)
+        parsed.embeddedWorldBook?.entries?.forEach { e ->
+            val eName = e.title.ifBlank { e.keys.firstOrNull().orEmpty() }.take(18)
+            val tag = if (eName.isNotEmpty()) "命中内嵌世界书「$eName」" else "命中内嵌世界书"
+            addSection(secs, tag, e.title, nameOnly = true)
+            if (e.keys.isNotEmpty()) addSection(secs, tag, e.keys.joinToString(", "))
+            addSection(secs, tag, e.content)
+        }
+        // Only match embedded regex/helper names, never their code
+        parsed.embeddedRegexScripts.forEach { rx ->
+            addSection(secs, "命中内置正则", rx.name, nameOnly = true)
+        }
+        parsed.embeddedHelperScripts.forEach { hs ->
+            addSection(secs, "命中内置脚本", hs.name, nameOnly = true)
+        }
+        trimSearchCacheIfNeeded()
+        searchDocCache[key] = CachedSearchDoc(lm, secs)
+        return secs
+    }
+
+    private fun getWorldBookSearchDoc(w: WorldBookRecord): List<SearchSection> {
+        val f = getWorldBookFile(w)
+        if (!f.exists()) return emptyList()
+        val lm = f.lastModified()
+        val key = "wb:${w.id}"
+        searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
+        val parsed = parseWorldBookDetail(w) ?: return emptyList()
+        val secs = mutableListOf<SearchSection>()
+        parsed.entries.forEach { e ->
+            val eName = e.title.ifBlank { e.keys.firstOrNull().orEmpty() }.take(18)
+            val tag = if (eName.isNotEmpty()) "命中条目「$eName」" else "命中条目"
+            addSection(secs, tag, e.title, nameOnly = true)
+            if (e.keys.isNotEmpty()) addSection(secs, tag, e.keys.joinToString(", "))
+            addSection(secs, tag, e.content)
+        }
+        trimSearchCacheIfNeeded()
+        searchDocCache[key] = CachedSearchDoc(lm, secs)
+        return secs
+    }
+
+    private fun getPresetSearchDoc(p: PresetRecord): List<SearchSection> {
+        val f = getPresetFile(p)
+        if (!f.exists()) return emptyList()
+        val lm = f.lastModified()
+        val key = "preset:${p.id}"
+        searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
+        val parsed = parsePresetDetail(p) ?: return emptyList()
+        val secs = mutableListOf<SearchSection>()
+        parsed.prompts.forEach { pr ->
+            val pName = pr.name.take(18)
+            val tag = if (pName.isNotEmpty()) "命中提示词「$pName」" else "命中提示词"
+            addSection(secs, tag, pr.name, nameOnly = true)
+            addSection(secs, tag, pr.content)
+        }
+        // Embedded regex & TavernHelper inside presets: match names only, skip code
+        parsed.embeddedRegexScripts.forEach { rx ->
+            addSection(secs, "命中内置正则", rx.name, nameOnly = true)
+        }
+        parsed.embeddedHelperScripts.forEach { hs ->
+            addSection(secs, "命中内置脚本", hs.name, nameOnly = true)
+        }
+        trimSearchCacheIfNeeded()
+        searchDocCache[key] = CachedSearchDoc(lm, secs)
+        return secs
+    }
+
+    private fun getComponentSearchDoc(comp: ComponentRecord): List<SearchSection> {
+        // Only full-text index Docs and Quick Replies; skip regex & TavernHelper code
+        if (comp.type != "doc" && comp.type != "qr") return emptyList()
+        val f = getComponentFile(comp)
+        if (!f.exists()) return emptyList()
+        val lm = f.lastModified()
+        val key = "comp:${comp.id}"
+        searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
+        val raw = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
+        if (raw.isBlank()) return emptyList()
+        val secs = mutableListOf<SearchSection>()
+        if (comp.type == "doc") {
+            addSection(secs, "命中文档", raw)
+        } else {
+            // QR: parse qrList label/title/message; fallback to raw text if non-standard
+            val parsedOk = try {
+                val root = JSONObject(raw)
+                val arr = root.optJSONArray("qrList")
+                if (arr != null && arr.length() > 0) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val lbl = item.optString("label", "").ifBlank { item.optString("title", "") }.take(18)
+                        val tag = if (lbl.isNotEmpty()) "命中QR「$lbl」" else "命中QR"
+                        addSection(secs, tag, item.optString("label", ""), nameOnly = true)
+                        addSection(secs, tag, item.optString("title", ""))
+                        addSection(secs, tag, item.optString("message", ""))
+                    }
+                    true
+                } else false
+            } catch (_: Exception) {
+                false
+            }
+            if (!parsedOk) addSection(secs, "命中QR", raw)
+        }
+        trimSearchCacheIfNeeded()
+        searchDocCache[key] = CachedSearchDoc(lm, secs)
+        return secs
+    }
+
+    private fun componentBadge(type: String): String = when (type) {
+        "helper" -> "酒馆助手"
+        "qr" -> "QR"
+        "doc" -> "文档"
+        else -> "正则"
+    }
+
+    /**
+     * Phase 1 (instant, <5ms, pure memory): matches titles, authors, categories, and theme image-host URLs.
+     */
+    fun searchGlobalFast(
+        query: String,
+        vaultRepo: VaultRepository,
+        bgRepo: BackgroundRepository? = null
+    ): List<GlobalSearchHit> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()
         val hits = mutableListOf<GlobalSearchHit>()
+        val urlHits = mutableListOf<GlobalSearchHit>()
 
-        // 1. Themes
+        // 1. Themes (title/category first; external image-host URL hits appended after)
         for (s in vaultRepo.getAllSources()) {
-            if (s.name.lowercase().contains(q) ||
+            val titleMatch = s.name.lowercase().contains(q) ||
+                s.seriesName.lowercase().contains(q) ||
                 s.fileName.lowercase().contains(q) ||
                 s.categories.any { it.lowercase().contains(q) }
-            ) {
+            if (titleMatch) {
                 hits.add(GlobalSearchHit("themes", s.id, s.name, "外链图 ${s.urls.size}", "美化"))
                 if (hits.size >= 60) return hits
+            } else {
+                val matchedUrl = s.urls.firstOrNull { it.lowercase().contains(q) }
+                if (matchedUrl != null) {
+                    val host = try { Uri.parse(matchedUrl).host.orEmpty() } catch (_: Exception) { "" }
+                    val sub = if (host.isNotBlank()) "命中外链：$host" else "命中外链：${matchedUrl.take(36)}"
+                    urlHits.add(GlobalSearchHit("themes", s.id, s.name, sub, "美化"))
+                }
             }
         }
 
-        // 2. Characters
+        // 2. Backgrounds
+        if (bgRepo != null) {
+            for (bg in bgRepo.getAll()) {
+                if (bg.name.lowercase().contains(q) ||
+                    bg.fileName.lowercase().contains(q) ||
+                    bg.categories.any { it.lowercase().contains(q) }
+                ) {
+                    val sub = if (bg.categories.isNotEmpty()) bg.categories.joinToString(" · ") else bg.fileName
+                    hits.add(GlobalSearchHit("backgrounds", bg.id, bg.name, sub, "背景"))
+                    if (hits.size >= 60) return hits
+                }
+            }
+        }
+
+        // 3. Characters
         for (c in getAllCharacters()) {
             if (c.name.lowercase().contains(q) ||
                 c.fileName.lowercase().contains(q) ||
@@ -531,27 +743,19 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             }
         }
 
-        // 3. WorldBooks (name + entry keys/titles when query >= 2 chars)
+        // 4. WorldBooks
         for (w in getAllWorldBooks()) {
-            var matchedReason = ""
-            if (w.name.lowercase().contains(q) || w.fileName.lowercase().contains(q)) {
-                matchedReason = "${w.entryCount} 条目"
-            } else if (q.length >= 2) {
-                val parsed = parseWorldBookDetail(w)
-                val entry = parsed?.entries?.firstOrNull { e ->
-                    e.title.lowercase().contains(q) || e.keys.any { it.lowercase().contains(q) }
-                }
-                if (entry != null) {
-                    matchedReason = "命中条目：${entry.title.ifBlank { entry.keys.firstOrNull().orEmpty() }}"
-                }
-            }
-            if (matchedReason.isNotEmpty()) {
-                hits.add(GlobalSearchHit("worldbooks", w.id, w.name, matchedReason, "世界书"))
+            if (w.name.lowercase().contains(q) ||
+                w.fileName.lowercase().contains(q) ||
+                w.originCardName.lowercase().contains(q) ||
+                w.categories.any { it.lowercase().contains(q) }
+            ) {
+                hits.add(GlobalSearchHit("worldbooks", w.id, w.name, "${w.entryCount} 条目", "世界书"))
                 if (hits.size >= 60) return hits
             }
         }
 
-        // 4. Presets
+        // 5. Presets
         for (p in getAllPresets()) {
             if (p.name.lowercase().contains(q) || p.fileName.lowercase().contains(q)) {
                 hits.add(GlobalSearchHit("presets", p.id, p.name, "启用 ${p.enabledPromptCount}/${p.promptCount}", "预设"))
@@ -559,23 +763,95 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             }
         }
 
-        // 5. Components
+        // 6. Components
         for (comp in getAllComponents()) {
             if (comp.name.lowercase().contains(q) ||
                 comp.fileName.lowercase().contains(q) ||
-                comp.summary.lowercase().contains(q)
+                comp.summary.lowercase().contains(q) ||
+                comp.linkedTargetName.lowercase().contains(q) ||
+                comp.categories.any { it.lowercase().contains(q) }
             ) {
-                val badge = when (comp.type) {
-                    "helper" -> "酒馆助手"
-                    "qr" -> "QR"
-                    else -> "正则"
-                }
-                hits.add(GlobalSearchHit("components", comp.id, comp.name, comp.summary, badge))
+                hits.add(GlobalSearchHit("components", comp.id, comp.name, comp.summary, componentBadge(comp.type)))
                 if (hits.size >= 60) return hits
             }
         }
 
+        for (uh in urlHits) {
+            if (hits.size >= 60) break
+            hits.add(uh)
+        }
         return hits
+    }
+
+    /**
+     * Phase 2 (background IO with in-memory mtime cache, triggers when query >= 2 chars):
+     * Deep-searches presets (prompts + embedded regex/helper names), worldbooks (entries),
+     * characters (profile/greetings/embedded WB + embedded regex/helper names), and Doc/QR full text.
+     */
+    fun searchGlobalDeep(
+        query: String,
+        alreadyHitKeys: Set<String>,
+        isActiveCheck: () -> Boolean = { true },
+        maxAdded: Int = 50
+    ): List<GlobalSearchHit> {
+        val q = query.trim().lowercase()
+        if (q.length < 2) return emptyList()
+        val extra = mutableListOf<GlobalSearchHit>()
+
+        // 1. Presets
+        for (p in getAllPresets()) {
+            if (!isActiveCheck() || extra.size >= maxAdded) return extra
+            if ("presets:${p.id}" in alreadyHitKeys) continue
+            val reason = matchSections(getPresetSearchDoc(p), q)
+            if (reason != null) {
+                extra.add(GlobalSearchHit("presets", p.id, p.name, reason, "预设"))
+            }
+        }
+
+        // 2. WorldBooks
+        for (w in getAllWorldBooks()) {
+            if (!isActiveCheck() || extra.size >= maxAdded) return extra
+            if ("worldbooks:${w.id}" in alreadyHitKeys) continue
+            val reason = matchSections(getWorldBookSearchDoc(w), q)
+            if (reason != null) {
+                extra.add(GlobalSearchHit("worldbooks", w.id, w.name, reason, "世界书"))
+            }
+        }
+
+        // 3. Components (Doc & QR full-text only)
+        for (comp in getAllComponents()) {
+            if (!isActiveCheck() || extra.size >= maxAdded) return extra
+            if (comp.type != "doc" && comp.type != "qr") continue
+            if ("components:${comp.id}" in alreadyHitKeys) continue
+            val reason = matchSections(getComponentSearchDoc(comp), q)
+            if (reason != null) {
+                extra.add(GlobalSearchHit("components", comp.id, comp.name, reason, componentBadge(comp.type)))
+            }
+        }
+
+        // 4. Characters
+        for (c in getAllCharacters()) {
+            if (!isActiveCheck() || extra.size >= maxAdded) return extra
+            if ("characters:${c.id}" in alreadyHitKeys) continue
+            val reason = matchSections(getCharacterSearchDoc(c), q)
+            if (reason != null) {
+                extra.add(GlobalSearchHit("characters", c.id, c.name, reason, "角色卡"))
+            }
+        }
+
+        return extra
+    }
+
+    fun searchGlobal(
+        query: String,
+        vaultRepo: VaultRepository,
+        bgRepo: BackgroundRepository? = null
+    ): List<GlobalSearchHit> {
+        val fast = searchGlobalFast(query, vaultRepo, bgRepo)
+        if (query.trim().length < 2 || fast.size >= 60) return fast
+        val keys = fast.mapTo(HashSet()) { "${it.module}:${it.id}" }
+        val deep = searchGlobalDeep(query, keys, maxAdded = (60 - fast.size).coerceAtLeast(0))
+        return fast + deep
     }
 
     fun getVersionsForCharacter(seriesKey: String): List<CharacterRecord> = synchronized(lock) {
@@ -589,19 +865,11 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         categoryFilter: String = ""
     ): List<CharacterRecord> {
         val q = query.trim().lowercase()
-        synchronized(lock) {
+        val base = synchronized(lock) {
             var list = charactersMap.values.toList()
             if (categoryFilter.isNotBlank()) {
                 list = list.filter { c ->
                     c.categories.any { cat -> cat == categoryFilter || cat.startsWith("$categoryFilter/") }
-                }
-            }
-            if (q.isNotEmpty()) {
-                list = list.filter { c ->
-                    c.name.lowercase().contains(q) ||
-                        c.fileName.lowercase().contains(q) ||
-                        c.tags.any { it.lowercase().contains(q) } ||
-                        c.categories.any { it.lowercase().contains(q) }
                 }
             }
             list = when (filter) {
@@ -610,8 +878,24 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                 "has_urls" -> list.filter { it.urls.isNotEmpty() }
                 else -> list
             }
-            return list.sortedByDescending { it.addedAt }
+            list.sortedByDescending { it.addedAt }
         }
+        if (q.isEmpty()) return base
+        val primary = mutableListOf<CharacterRecord>()
+        val secondary = mutableListOf<CharacterRecord>()
+        for (c in base) {
+            val metaMatch = c.name.lowercase().contains(q) ||
+                c.fileName.lowercase().contains(q) ||
+                c.creator.lowercase().contains(q) ||
+                c.tags.any { it.lowercase().contains(q) } ||
+                c.categories.any { it.lowercase().contains(q) }
+            if (metaMatch) {
+                primary.add(c)
+            } else if (q.length >= 2 && matchSections(getCharacterSearchDoc(c), q) != null) {
+                secondary.add(c)
+            }
+        }
+        return primary + secondary
     }
 
     fun getAllCharacterUrls(): List<String> = synchronized(lock) {
@@ -1090,16 +1374,8 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
     fun searchWorldBooks(query: String, filter: String = "all", categoryFilter: String = ""): List<WorldBookRecord> {
         val q = query.trim().lowercase()
         val catMgr = CategoryManager.getInstance(appContext)
-        synchronized(lock) {
+        val base = synchronized(lock) {
             var list = worldBooksMap.values.toList()
-            if (q.isNotEmpty()) {
-                list = list.filter {
-                    it.name.lowercase().contains(q) ||
-                        it.fileName.lowercase().contains(q) ||
-                        it.originCardName.lowercase().contains(q) ||
-                        it.categories.any { c -> c.lowercase().contains(q) }
-                }
-            }
             if (categoryFilter.isNotBlank()) {
                 list = list.filter { catMgr.matchesFilter(it.categories, categoryFilter) }
             }
@@ -1109,8 +1385,23 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                 "has_urls" -> list.filter { it.urls.isNotEmpty() }
                 else -> list
             }
-            return list.sortedByDescending { it.addedAt }
+            list.sortedByDescending { it.addedAt }
         }
+        if (q.isEmpty()) return base
+        val primary = mutableListOf<WorldBookRecord>()
+        val secondary = mutableListOf<WorldBookRecord>()
+        for (w in base) {
+            val metaMatch = w.name.lowercase().contains(q) ||
+                w.fileName.lowercase().contains(q) ||
+                w.originCardName.lowercase().contains(q) ||
+                w.categories.any { c -> c.lowercase().contains(q) }
+            if (metaMatch) {
+                primary.add(w)
+            } else if (q.length >= 2 && matchSections(getWorldBookSearchDoc(w), q) != null) {
+                secondary.add(w)
+            }
+        }
+        return primary + secondary
     }
 
     fun getAllWorldBookUrls(): List<String> = synchronized(lock) {
@@ -1388,13 +1679,20 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
 
     fun searchPresets(query: String): List<PresetRecord> {
         val q = query.trim().lowercase()
-        synchronized(lock) {
-            val list = if (q.isEmpty()) presetsMap.values.toList()
-            else presetsMap.values.filter {
-                it.name.lowercase().contains(q) || it.fileName.lowercase().contains(q)
-            }
-            return list.sortedByDescending { it.addedAt }
+        val base = synchronized(lock) {
+            presetsMap.values.sortedByDescending { it.addedAt }
         }
+        if (q.isEmpty()) return base
+        val primary = mutableListOf<PresetRecord>()
+        val secondary = mutableListOf<PresetRecord>()
+        for (p in base) {
+            if (p.name.lowercase().contains(q) || p.fileName.lowercase().contains(q)) {
+                primary.add(p)
+            } else if (q.length >= 2 && matchSections(getPresetSearchDoc(p), q) != null) {
+                secondary.add(p)
+            }
+        }
+        return primary + secondary
     }
 
     fun importPresetUris(uris: List<Uri>): ScanResult {
@@ -1736,16 +2034,8 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         catMgr: CategoryManager? = null
     ): List<ComponentRecord> {
         val q = query.trim().lowercase()
-        synchronized(lock) {
+        val base = synchronized(lock) {
             var list = componentsMap.values.toList()
-            if (q.isNotEmpty()) {
-                list = list.filter {
-                    it.name.lowercase().contains(q) ||
-                        it.fileName.lowercase().contains(q) ||
-                        it.linkedTargetName.lowercase().contains(q) ||
-                        it.categories.any { c -> c.lowercase().contains(q) }
-                }
-            }
             if (categoryFilter.isNotBlank() && catMgr != null) {
                 list = list.filter { catMgr.matchesFilter(it.categories, categoryFilter) }
             }
@@ -1758,8 +2048,26 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                 "linked" -> list.filter { it.linkedTargetId.isNotEmpty() }
                 else -> list
             }
-            return list.sortedByDescending { it.addedAt }
+            list.sortedByDescending { it.addedAt }
         }
+        if (q.isEmpty()) return base
+        val primary = mutableListOf<ComponentRecord>()
+        val secondary = mutableListOf<ComponentRecord>()
+        for (comp in base) {
+            val metaMatch = comp.name.lowercase().contains(q) ||
+                comp.fileName.lowercase().contains(q) ||
+                comp.summary.lowercase().contains(q) ||
+                comp.linkedTargetName.lowercase().contains(q) ||
+                comp.categories.any { c -> c.lowercase().contains(q) }
+            if (metaMatch) {
+                primary.add(comp)
+            } else if (q.length >= 2 && (comp.type == "doc" || comp.type == "qr") &&
+                matchSections(getComponentSearchDoc(comp), q) != null
+            ) {
+                secondary.add(comp)
+            }
+        }
+        return primary + secondary
     }
 
     fun setComponentCategories(id: String, categories: List<String>) {

@@ -56,6 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -818,6 +819,7 @@ class MainActivity : AppCompatActivity() {
                 "worldbooks" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_WORLDBOOK, hit.id)
                 "presets" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_PRESET, hit.id)
                 "themes" -> repo.getSourceById(hit.id)?.let { showSourceDetailDialog(it) }
+                "backgrounds" -> bgRepo.getById(hit.id)?.let { showBgActionMenu(it) }
                 "components" -> libRepo.getComponentById(hit.id)?.let { showComponentDetailDialog(it) }
             }
         }
@@ -843,12 +845,35 @@ class MainActivity : AppCompatActivity() {
                 binding.drawer.drawerNavGroup.visibility = View.GONE
                 drawerSearchJob?.cancel()
                 drawerSearchJob = lifecycleScope.launch {
-                    delay(180)
-                    val hits = withContext(Dispatchers.IO) {
-                        libRepo.searchGlobal(q, repo)
+                    delay(140)
+                    // Phase 1: instant in-memory title / tag / theme-URL hits (<5ms)
+                    val fastHits = withContext(Dispatchers.IO) {
+                        libRepo.searchGlobalFast(q, repo, bgRepo)
                     }
-                    drawerSearchAdapter.submit(hits)
-                    if (hits.isEmpty()) {
+                    if (!isActive) return@launch
+                    if (fastHits.isNotEmpty()) {
+                        drawerSearchAdapter.submit(fastHits)
+                        binding.drawer.tvDrawerSearchEmpty.visibility = View.GONE
+                        binding.drawer.rvDrawerGlobalSearch.visibility = View.VISIBLE
+                    }
+                    // Phase 2: background deep content search (query >= 2 chars, mtime-cached)
+                    val finalHits = if (q.length >= 2 && fastHits.size < 60) {
+                        val seenKeys = fastHits.mapTo(HashSet()) { "${it.module}:${it.id}" }
+                        val deepHits = withContext(Dispatchers.IO) {
+                            libRepo.searchGlobalDeep(
+                                query = q,
+                                alreadyHitKeys = seenKeys,
+                                isActiveCheck = { isActive },
+                                maxAdded = (60 - fastHits.size).coerceAtLeast(0)
+                            )
+                        }
+                        if (!isActive) return@launch
+                        if (deepHits.isEmpty()) fastHits else fastHits + deepHits
+                    } else {
+                        fastHits
+                    }
+                    drawerSearchAdapter.submit(finalHits)
+                    if (finalHits.isEmpty()) {
                         binding.drawer.tvDrawerSearchEmpty.visibility = View.VISIBLE
                         binding.drawer.rvDrawerGlobalSearch.visibility = View.GONE
                     } else {
