@@ -3297,10 +3297,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showComponentActionMenu(comp: ComponentRecord) {
-        val canPush = comp.type == "regex" || comp.type == "qr"
+        val canPush = comp.type == "regex" || comp.type == "qr" || comp.type == "helper"
         val actions = mutableListOf<SheetAction>()
         if (canPush) {
-            actions.add(SheetAction("装入酒馆", "将${if (comp.type == "qr") "快速回复" else "正则"}推送到 TT 酒馆") {
+            val typeLabel = when (comp.type) {
+                "qr" -> "快速回复"
+                "helper" -> "酒馆助手脚本"
+                else -> "正则"
+            }
+            actions.add(SheetAction("装入酒馆", "将${typeLabel}推送到 TT 酒馆") {
                 lifecycleScope.launch {
                     val bytes = withContext(Dispatchers.IO) {
                         val f = libRepo.getComponentFile(comp)
@@ -3651,6 +3656,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnBatchMergeVersion.visibility = View.VISIBLE
         binding.btnBatchMergeVersion.text = when {
             activeWorkspace == "themes" && vaultModeBgs -> "推酒馆"
+            activeWorkspace == "components" -> "推酒馆"
             activeWorkspace == "themes" -> "合并系列"
             else -> "合并版本"
         }
@@ -3881,6 +3887,45 @@ class MainActivity : AppCompatActivity() {
                     cnt
                 }
                 toast(if (pushed > 0) "已将 $pushed 张背景加入酒馆推送队列" else "未找到可推送的背景文件")
+                batchSelectedIds.clear()
+                syncBatchUi()
+            }
+            return
+        }
+        if (activeWorkspace == "components") {
+            if (ids.isEmpty()) {
+                toast("请先勾选要推送的组件")
+                return
+            }
+            lifecycleScope.launch {
+                val bridge = com.stvault.app.core.TavernBridgeManager.getInstance(this@MainActivity)
+                if (!bridge.stateFlow.value.running) {
+                    bridge.startServer()
+                }
+                val (pushed, skippedDoc) = withContext(Dispatchers.IO) {
+                    var cnt = 0
+                    var skipped = 0
+                    for (id in ids) {
+                        val comp = libRepo.getComponentById(id) ?: continue
+                        if (comp.type !in setOf("regex", "qr", "helper")) {
+                            skipped++
+                            continue
+                        }
+                        val f = libRepo.getComponentFile(comp)
+                        if (f.exists()) {
+                            bridge.enqueueOutbox(comp.type, comp.name, comp.fileName, f.readBytes())
+                            cnt++
+                        }
+                    }
+                    cnt to skipped
+                }
+                val msg = when {
+                    pushed > 0 && skippedDoc > 0 -> "已将 $pushed 个组件加入推送队列（跳过 $skippedDoc 篇文档）"
+                    pushed > 0 -> "已将 $pushed 个组件加入酒馆推送队列"
+                    skippedDoc > 0 -> "文档类组件不支持推送到酒馆"
+                    else -> "未找到可推送的组件文件"
+                }
+                toast(msg)
                 batchSelectedIds.clear()
                 syncBatchUi()
             }

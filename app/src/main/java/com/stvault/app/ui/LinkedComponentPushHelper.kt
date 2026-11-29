@@ -5,7 +5,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.stvault.app.core.ResourceLibraryRepository
 import com.stvault.app.core.TavernBridgeManager
-import com.stvault.app.model.ComponentRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,19 +36,7 @@ object LinkedComponentPushHelper {
             }
             if ((linked.isEmpty() && boundBgs.isEmpty()) || activity.isFinishing || activity.isDestroyed) return@launch
 
-            val pushable = linked.filter { it.type == "regex" || it.type == "qr" }
-            val helpers = linked.filter { it.type == "helper" }
-
-            fun showHelperReminder(list: List<ComponentRecord>) {
-                if (list.isEmpty() || activity.isFinishing || activity.isDestroyed) return
-                val names = list.joinToString("\n") { "· ${it.name}" }
-                VaultSheets.info(
-                    ctx = activity,
-                    title = "关联助手脚本提醒",
-                    message = "以下 ${list.size} 个关联的酒馆助手脚本暂不支持直推，请记得手动导出安装：\n\n$names",
-                    primaryText = "知道了"
-                )
-            }
+            val pushable = linked.filter { it.type == "regex" || it.type == "qr" || it.type == "helper" }
 
             if (pushable.isNotEmpty() || boundBgs.isNotEmpty()) {
                 val items = mutableListOf<PickerItem>()
@@ -65,14 +52,17 @@ object LinkedComponentPushHelper {
                         PickerItem(
                             id = c.id,
                             title = c.name,
-                            subtitle = if (c.type == "qr") "快速回复" else "正则"
+                            subtitle = when (c.type) {
+                                "qr" -> "快速回复"
+                                "helper" -> "酒馆助手"
+                                else -> "正则"
+                            }
                         )
                     )
                     preselected.add(c.id)
                 }
                 val title = when {
                     boundBgs.isNotEmpty() && pushable.isEmpty() -> "一并推送绑定背景 (${boundBgs.size})"
-                    helpers.isNotEmpty() -> "一并推送关联项（另有 ${helpers.size} 个助手脚本）"
                     else -> "一并推送关联项"
                 }
                 VaultSheets.multiSelect(
@@ -111,14 +101,9 @@ object LinkedComponentPushHelper {
                             if (count > 0) {
                                 Toast.makeText(activity, "已一并加入 $count 个关联项", Toast.LENGTH_SHORT).show()
                             }
-                            showHelperReminder(helpers)
                         }
-                    } else {
-                        showHelperReminder(helpers)
                     }
                 }
-            } else if (helpers.isNotEmpty()) {
-                showHelperReminder(helpers)
             }
         }
     }

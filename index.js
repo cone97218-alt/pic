@@ -923,21 +923,143 @@
             const parsed = JSON.parse(text());
             const list = Array.isArray(parsed) ? parsed : [parsed];
             const cur = Array.isArray(settings.regex) ? settings.regex.slice() : [];
-            for (const s of list) cur.push(s);
+            const makeUuid = () => {
+                if (typeof ctx.uuidv4 === 'function') return ctx.uuidv4();
+                if (mainWin.crypto && typeof mainWin.crypto.randomUUID === 'function') return mainWin.crypto.randomUUID();
+                return 'rx-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+            };
+            for (const raw of list) {
+                if (!raw || typeof raw !== 'object') continue;
+                const s = Object.assign({}, raw);
+                if (!s.id) s.id = makeUuid();
+                const hitIdx = cur.findIndex(x => x && ((x.id && x.id === s.id) || (s.scriptName && x.scriptName === s.scriptName)));
+                if (hitIdx >= 0) cur[hitIdx] = s;
+                else cur.push(s);
+            }
             settings.regex = cur;
             await saveStSettings();
-            try {
-                if (ctx.eventSource && ctx.eventTypes && ctx.eventTypes.SETTINGS_UPDATED) {
-                    await ctx.eventSource.emit(ctx.eventTypes.SETTINGS_UPDATED);
-                }
-            } catch (_) {}
             return;
         }
         if (item.kind === 'qr') {
-            headers['Content-Type'] = 'application/json';
             const qr = JSON.parse(text());
-            const r = await mainFetch('/api/quick-replies/save', { method: 'POST', headers, body: JSON.stringify(qr) });
-            if (!r.ok) throw new Error('保存快速回复失败');
+            if (!qr || typeof qr !== 'object') throw new Error('无效的快速回复数据');
+            if (!qr.name) qr.name = stripExt(item.name || item.fileName);
+            if (!Array.isArray(qr.qrList)) qr.qrList = [];
+            let qrLiveApplied = false;
+            try {
+                const api = mainWin.quickReplyApi;
+                if (api && api.manager) {
+                    const qrsMod = await import(new URL('/scripts/extensions/quick-reply/src/QuickReplySet.js', mainWin.location.href).href);
+                    const qrMod = await import(new URL('/scripts/extensions/quick-reply/src/QuickReply.js', mainWin.location.href).href);
+                    const QuickReplySet = qrsMod && qrsMod.QuickReplySet;
+                    const QuickReply = qrMod && qrMod.QuickReply;
+                    if (QuickReplySet && QuickReply) {
+                        const props = JSON.parse(JSON.stringify(qr));
+                        const qrs = QuickReplySet.from(props);
+                        qrs.qrList = asArray(props.qrList).map(it => QuickReply.from(it));
+                        if (typeof qrs.init === 'function') qrs.init();
+                        const oldQrs = typeof QuickReplySet.get === 'function' ? QuickReplySet.get(qrs.name) : null;
+                        if (oldQrs && Array.isArray(QuickReplySet.list)) {
+                            const idx = QuickReplySet.list.indexOf(oldQrs);
+                            if (idx > -1) QuickReplySet.list.splice(idx, 1, qrs);
+                            else QuickReplySet.list.push(qrs);
+                        } else if (Array.isArray(QuickReplySet.list)) {
+                            const idx = QuickReplySet.list.findIndex(it =>
+                                String(it && it.name || '').toLowerCase().localeCompare(String(qrs.name || '').toLowerCase()) > 0
+                            );
+                            if (idx > -1) QuickReplySet.list.splice(idx, 0, qrs);
+                            else QuickReplySet.list.push(qrs);
+                        }
+                        await qrs.save();
+                        qrLiveApplied = true;
+                    }
+                }
+            } catch (_) {}
+            if (!qrLiveApplied) {
+                headers['Content-Type'] = 'application/json';
+                const r = await mainFetch('/api/quick-replies/save', { method: 'POST', headers, body: JSON.stringify(qr) });
+                if (!r.ok) throw new Error('保存快速回复失败');
+            }
+            return;
+        }
+        if (item.kind === 'helper') {
+            const th = mainWin.TavernHelper;
+            if (!th || (typeof th.updateScriptTreesWith !== 'function' && (typeof th.getScriptTrees !== 'function' || typeof th.replaceScriptTrees !== 'function'))) {
+                throw new Error('酒馆未安装或未启用酒馆助手（JS-Slash-Runner）');
+            }
+            const ctx = contextApi();
+            const makeUuid = () => {
+                if (typeof ctx.uuidv4 === 'function') return ctx.uuidv4();
+                if (mainWin.crypto && typeof mainWin.crypto.randomUUID === 'function') return mainWin.crypto.randomUUID();
+                return 'th-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+            };
+            const rawText = text();
+            const fallbackName = stripExt(item.name || item.fileName) || '未命名脚本';
+            const normalizeScript = (obj) => ({
+                type: 'script',
+                enabled: typeof obj.enabled === 'boolean' ? obj.enabled : (typeof obj.disabled === 'boolean' ? !obj.disabled : true),
+                name: String(obj.name || obj.scriptName || fallbackName),
+                id: String(obj.id || makeUuid()),
+                content: String(obj.content != null ? obj.content : (obj.code != null ? obj.code : '')),
+                info: String(obj.info != null ? obj.info : (obj.description != null ? obj.description : '')),
+                button: (obj.button && typeof obj.button === 'object') ? obj.button : { enabled: true, buttons: [] },
+                data: (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) ? obj.data : {},
+                export_with: (obj.export_with && typeof obj.export_with === 'object') ? obj.export_with : { data: true, button: true }
+            });
+            const normalizeTreeItem = (entry) => {
+                if (!entry || typeof entry !== 'object') return null;
+                if (entry.type === 'folder' && Array.isArray(entry.scripts)) {
+                    return {
+                        type: 'folder',
+                        enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
+                        name: String(entry.name || fallbackName),
+                        id: String(entry.id || makeUuid()),
+                        icon: typeof entry.icon === 'string' ? entry.icon : 'fa-solid fa-folder',
+                        color: typeof entry.color === 'string' ? entry.color : undefined,
+                        scripts: entry.scripts.filter(s => s && typeof s === 'object').map(normalizeScript)
+                    };
+                }
+                return normalizeScript(entry);
+            };
+            let incoming = [];
+            let parsed = null;
+            try { parsed = JSON.parse(rawText); } catch (_) { parsed = null; }
+            if (Array.isArray(parsed)) {
+                incoming = parsed.map(normalizeTreeItem).filter(Boolean);
+            } else if (parsed && typeof parsed === 'object') {
+                if (Array.isArray(parsed.scripts) && parsed.type !== 'folder') {
+                    incoming = parsed.scripts.map(normalizeTreeItem).filter(Boolean);
+                } else {
+                    const one = normalizeTreeItem(parsed);
+                    if (one) incoming = [one];
+                }
+            } else {
+                incoming = [normalizeScript({ name: fallbackName, content: rawText, enabled: true })];
+            }
+            if (incoming.length === 0) throw new Error('无效的酒馆助手脚本数据');
+
+            const mergeTrees = (existing) => {
+                const next = Array.isArray(existing) ? existing.slice() : [];
+                for (const inc of incoming) {
+                    const hitIdx = next.findIndex(t => t && (
+                        (t.id && t.id === inc.id) ||
+                        (t.type === inc.type && t.name && t.name === inc.name)
+                    ));
+                    if (hitIdx >= 0) {
+                        const prev = next[hitIdx];
+                        next[hitIdx] = Object.assign({}, prev, inc, { id: prev.id || inc.id });
+                    } else {
+                        next.push(inc);
+                    }
+                }
+                return next;
+            };
+            if (typeof th.updateScriptTreesWith === 'function') {
+                await th.updateScriptTreesWith(mergeTrees, { type: 'global' });
+            } else {
+                const curTrees = th.getScriptTrees({ type: 'global' });
+                th.replaceScriptTrees(mergeTrees(curTrees), { type: 'global' });
+            }
             return;
         }
         if (item.kind === 'background') {
@@ -994,6 +1116,40 @@
                     await bgMod.getBackgrounds();
                 }
             } catch (_) {}
+        }
+        if (touchedKinds.has('regex')) {
+            try {
+                const rxEngUrl = new URL('/scripts/extensions/regex/engine.js', mainWin.location.href).href;
+                const rxEng = await import(rxEngUrl);
+                if (rxEng && rxEng.RegexProvider && rxEng.RegexProvider.instance && typeof rxEng.RegexProvider.instance.clear === 'function') {
+                    rxEng.RegexProvider.instance.clear();
+                }
+            } catch (_) {}
+            try {
+                if (ctx.eventSource && ctx.eventTypes && ctx.eventTypes.CHAT_CHANGED) {
+                    const chatId = typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : ctx.chatId;
+                    await ctx.eventSource.emit(ctx.eventTypes.CHAT_CHANGED, chatId);
+                }
+            } catch (e) {
+                log('刷新正则列表失败：' + (e && e.message ? e.message : String(e)));
+            }
+        }
+        if (touchedKinds.has('qr')) {
+            try {
+                const api = mainWin.quickReplyApi;
+                const mgr = api && api.manager;
+                if (mgr) {
+                    if (typeof mgr.rerender === 'function') mgr.rerender();
+                    if (typeof mgr.prepareGlobalSetList === 'function') mgr.prepareGlobalSetList();
+                    if (typeof mgr.prepareChatSetList === 'function') mgr.prepareChatSetList();
+                    if (typeof mgr.prepareCharacterSetList === 'function') mgr.prepareCharacterSetList();
+                }
+                if (api && api.settings && typeof api.settings.onSave === 'function') {
+                    api.settings.onSave();
+                }
+            } catch (e) {
+                log('刷新快速回复列表失败：' + (e && e.message ? e.message : String(e)));
+            }
         }
     }
 

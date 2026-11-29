@@ -986,7 +986,7 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             "character" -> "characters"
             "worldbook" -> "worldbooks"
             "preset" -> "presets"
-            "regex", "qr", "component" -> "components"
+            "regex", "qr", "helper", "component" -> "components"
             else -> "themes"
         }
 
