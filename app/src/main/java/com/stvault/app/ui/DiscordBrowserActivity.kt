@@ -1458,118 +1458,140 @@ class DiscordBrowserActivity : AppCompatActivity() {
             setBusy(true, "追新 0/${targets.size}...")
             binding.btnStopProgress.visibility = View.VISIBLE
             val observedByChannel = LinkedHashMap<String, List<ObservedPost>>(targets.size)
+            val userToken = watchRepo.getUserToken()
+            var tokenInvalid = false
+            var lastApiError: String? = null
             try {
-                // Ensure read-only network response observer is installed before sweeping
-                evaluateJsSuspend(WATCH_NET_HOOK_JS)
-
-                for ((idx, ch) in targets.withIndex()) {
-                    binding.tvHoardProgress.text = "追新 ${idx + 1}/${targets.size} · ${ch.name}"
-
-                    // Snapshot state BEFORE navigating so we never read stale DOM from previous channel
-                    val preDomObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
-                    val preChannelId = preDomObj?.optString("channelId", "").orEmpty().trim()
-                    val preGuildId = preDomObj?.optString("guildId", "").orEmpty().trim()
-                    val preFirstDomId = preDomObj?.optJSONArray("posts")?.optJSONObject(0)?.optString("id", "").orEmpty()
-                    val preCapObj = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
-                    val preSeq = preCapObj?.optInt("seq", 0) ?: 0
-
-                    val sameChannel = preChannelId == ch.id
-                    val crossGuild = preGuildId.isNotEmpty() && ch.guildId.isNotEmpty() && preGuildId != ch.guildId
-                    var hardReloaded = false
-                    if (sameChannel || crossGuild) {
-                        // Force a real load so Discord fetches fresh server threads instead of showing stale SPA cache
-                        hardReloaded = true
-                        binding.webDiscord.loadUrl(ch.url)
-                    } else {
-                        navigateDiscordSpa(ch.url)
-                    }
-
-                    var collected = emptyList<ObservedPost>()
-                    var dateSortAttempted = false
-                    for (attempt in 0 until 22) {
-                        delay(420L)
-                        // Re-ensure hook after any full page load
-                        if (hardReloaded && attempt <= 3) {
-                            evaluateJsSuspend(WATCH_NET_HOOK_JS)
+                if (userToken.isNotEmpty()) {
+                    // Fast, exact REST API sweep using user-supplied Token (no WebView jumping)
+                    for ((idx, ch) in targets.withIndex()) {
+                        binding.tvHoardProgress.text = "追新 ${idx + 1}/${targets.size} · ${ch.name}"
+                        val (posts, err) = withContext(Dispatchers.IO) {
+                            watchRepo.fetchChannelPostsViaToken(ch, userToken)
                         }
-
-                        // 1) Primary source: read-only intercepted Discord API JSON (full 25-50 threads!)
-                        val capObj = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
-                        val capSeq = capObj?.optInt("seq", 0) ?: 0
-                        val capByDate = capObj?.optBoolean("byDate", false) ?: false
-                        val capPosts = capObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                        val hasFreshNet = capSeq > preSeq && capPosts.isNotEmpty()
-
-                        // 2) Secondary source: DOM scan (strictly guarded against stale previous-channel cards)
-                        val domObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
-                        val curCid = domObj?.optString("channelId", "").orEmpty().trim()
-                        val mode = domObj?.optString("mode", "loading").orEmpty()
-                        val domPosts = domObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                        val domFirstId = domPosts.firstOrNull()?.postId.orEmpty()
-                        val domChanged = domFirstId.isNotEmpty() && (sameChannel || domFirstId != preFirstDomId)
-                        val hasFreshDom = mode != "loading" && curCid == ch.id && domPosts.isNotEmpty() && domChanged
-
-                        if (hasFreshNet || hasFreshDom) {
-                            val isForum = mode == "forum" || (hasFreshNet && capObj?.optString("kind") == "forum")
-                            if (isForum && !capByDate && !dateSortAttempted) {
-                                dateSortAttempted = true
-                                val sortRes = evaluateJsSuspend(OPEN_FORUM_SORT_MENU_JS).orEmpty()
-                                if (sortRes.contains("OPENED")) {
-                                    delay(260L)
-                                    val clickRes = evaluateJsSuspend(CLICK_FORUM_DATE_SORT_OPTION_JS).orEmpty()
-                                    if (clickRes.contains("CLICKED")) {
-                                        val seqBeforeSort = capSeq
-                                        // Wait for Discord's sorted /threads/search response to arrive (up to ~2.8s)
-                                        var sortedCapPosts = emptyList<ObservedPost>()
-                                        for (w in 0 until 7) {
-                                            delay(400L)
-                                            val afterSortCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
-                                            val newSeq = afterSortCap?.optInt("seq", 0) ?: 0
-                                            if (newSeq > seqBeforeSort) {
-                                                sortedCapPosts = afterSortCap?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                                                break
-                                            }
-                                        }
-                                        evaluateJsSuspend(DISMISS_FORUM_SORT_MENU_JS)
-                                        val sortedDom = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
-                                            ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                                        collected = mergeObservedLists(sortedCapPosts, sortedDom, capPosts, domPosts)
-                                        break
-                                    } else {
-                                        evaluateJsSuspend(DISMISS_FORUM_SORT_MENU_JS)
-                                    }
-                                }
-                            }
-                            // Merge network-captured full list with DOM list (network data takes precedence)
-                            collected = mergeObservedLists(capPosts, domPosts)
-                            if (collected.size <= 2 && attempt < 6) {
-                                delay(450L)
-                                val retryCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
-                                    ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                                val retryDom = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
-                                    ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                                collected = mergeObservedLists(retryCap, retryDom, collected)
-                            }
+                        if (err == "TOKEN_INVALID") {
+                            tokenInvalid = true
                             break
                         }
-
-                        // If SPA route didn't trigger fresh fetch/render after ~2.1s, force a real loadUrl
-                        if (!hardReloaded && attempt == 5) {
-                            hardReloaded = true
-                            binding.webDiscord.loadUrl(ch.url)
+                        if (err != null) {
+                            lastApiError = err
+                        } else if (posts.isNotEmpty()) {
+                            observedByChannel[ch.id] = posts
+                        }
+                        if (idx < targets.lastIndex) {
+                            delay(850L)
                         }
                     }
-                    // Final fallback: if network cache from earlier browsing exists for this channel, use it
-                    if (collected.isEmpty()) {
-                        val fallbackCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
-                            ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                        if (fallbackCap.isNotEmpty()) collected = fallbackCap
+                    if (tokenInvalid) {
+                        toast("Token 无效或已过期（401），请点右上角「Token」重新填写")
+                        openWatchSheet(initialTab = 1, initialCategory = categoryFilter)
+                        return@launch
                     }
-                    if (collected.isNotEmpty()) {
-                        observedByChannel[ch.id] = collected
-                    }
-                    if (idx < targets.lastIndex) {
-                        delay(260L)
+                } else {
+                    // Fallback: WebView sweep when no Token is configured
+                    evaluateJsSuspend(WATCH_NET_HOOK_JS)
+
+                    for ((idx, ch) in targets.withIndex()) {
+                        binding.tvHoardProgress.text = "追新 ${idx + 1}/${targets.size} · ${ch.name}"
+
+                        // Snapshot state BEFORE navigating so we never read stale DOM from previous channel
+                        val preDomObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                        val preChannelId = preDomObj?.optString("channelId", "").orEmpty().trim()
+                        val preGuildId = preDomObj?.optString("guildId", "").orEmpty().trim()
+                        val preFirstDomId = preDomObj?.optJSONArray("posts")?.optJSONObject(0)?.optString("id", "").orEmpty()
+                        val preCapObj = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                        val preSeq = preCapObj?.optInt("seq", 0) ?: 0
+
+                        val sameChannel = preChannelId == ch.id
+                        val crossGuild = preGuildId.isNotEmpty() && ch.guildId.isNotEmpty() && preGuildId != ch.guildId
+                        var hardReloaded = false
+                        if (sameChannel || crossGuild) {
+                            hardReloaded = true
+                            binding.webDiscord.loadUrl(ch.url)
+                        } else {
+                            navigateDiscordSpa(ch.url)
+                        }
+
+                        var collected = emptyList<ObservedPost>()
+                        var dateSortAttempted = false
+                        for (attempt in 0 until 22) {
+                            delay(420L)
+                            if (hardReloaded && attempt <= 3) {
+                                evaluateJsSuspend(WATCH_NET_HOOK_JS)
+                            }
+
+                            val capObj = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                            val capSeq = capObj?.optInt("seq", 0) ?: 0
+                            val capByDate = capObj?.optBoolean("byDate", false) ?: false
+                            val capPosts = capObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                            val hasFreshNet = capSeq > preSeq && capPosts.isNotEmpty()
+
+                            val domObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                            val curCid = domObj?.optString("channelId", "").orEmpty().trim()
+                            val mode = domObj?.optString("mode", "loading").orEmpty()
+                            val domPosts = domObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                            val domFirstId = domPosts.firstOrNull()?.postId.orEmpty()
+                            val domChanged = domFirstId.isNotEmpty() && (sameChannel || domFirstId != preFirstDomId)
+                            val hasFreshDom = mode != "loading" && curCid == ch.id && domPosts.isNotEmpty() && domChanged
+
+                            if (hasFreshNet || hasFreshDom) {
+                                val isForum = mode == "forum" || (hasFreshNet && capObj?.optString("kind") == "forum")
+                                if (isForum && !capByDate && !dateSortAttempted) {
+                                    dateSortAttempted = true
+                                    val sortRes = evaluateJsSuspend(OPEN_FORUM_SORT_MENU_JS).orEmpty()
+                                    if (sortRes.contains("OPENED")) {
+                                        delay(260L)
+                                        val clickRes = evaluateJsSuspend(CLICK_FORUM_DATE_SORT_OPTION_JS).orEmpty()
+                                        if (clickRes.contains("CLICKED")) {
+                                            val seqBeforeSort = capSeq
+                                            var sortedCapPosts = emptyList<ObservedPost>()
+                                            for (w in 0 until 7) {
+                                                delay(400L)
+                                                val afterSortCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                                                val newSeq = afterSortCap?.optInt("seq", 0) ?: 0
+                                                if (newSeq > seqBeforeSort) {
+                                                    sortedCapPosts = afterSortCap?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                                    break
+                                                }
+                                            }
+                                            evaluateJsSuspend(DISMISS_FORUM_SORT_MENU_JS)
+                                            val sortedDom = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                                                ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                            collected = mergeObservedLists(sortedCapPosts, sortedDom, capPosts, domPosts)
+                                            break
+                                        } else {
+                                            evaluateJsSuspend(DISMISS_FORUM_SORT_MENU_JS)
+                                        }
+                                    }
+                                }
+                                collected = mergeObservedLists(capPosts, domPosts)
+                                if (collected.size <= 2 && attempt < 6) {
+                                    delay(450L)
+                                    val retryCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                                        ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                    val retryDom = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                                        ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                    collected = mergeObservedLists(retryCap, retryDom, collected)
+                                }
+                                break
+                            }
+
+                            if (!hardReloaded && attempt == 5) {
+                                hardReloaded = true
+                                binding.webDiscord.loadUrl(ch.url)
+                            }
+                        }
+                        if (collected.isEmpty()) {
+                            val fallbackCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                                ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                            if (fallbackCap.isNotEmpty()) collected = fallbackCap
+                        }
+                        if (collected.isNotEmpty()) {
+                            observedByChannel[ch.id] = collected
+                        }
+                        if (idx < targets.lastIndex) {
+                            delay(260L)
+                        }
                     }
                 }
 
@@ -1580,7 +1602,7 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 refreshWatchBadge()
                 val msg = buildString {
                     if (observedByChannel.isEmpty()) {
-                        append("未读取到频道帖子，请确认已登录并可正常浏览该频道")
+                        append(lastApiError ?: "未读取到频道帖子，请确认已登录或 Token 有效")
                     } else if (summary.newCount > 0) {
                         append("发现 ${summary.newCount} 条新帖")
                         if (summary.foldedDuplicateCount > 0) {

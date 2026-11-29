@@ -118,6 +118,18 @@ object DiscordWatchSheet {
         }
         header.addView(tvTitle)
 
+        val btnTokenCfg = TextView(ctx).apply {
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(ctx, 10), dp(ctx, 5), dp(ctx, 10), dp(ctx, 5))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(ctx, 8) }
+        }
+        header.addView(btnTokenCfg)
+
         val segWrap = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             background = GradientDrawable().apply {
@@ -513,6 +525,12 @@ object DiscordWatchSheet {
                             }
                         )
                     })
+                    acts.add(SheetAction("重置本频道已看记录", "下次巡检将重新拉取近 7 天新帖") {
+                        repo.resetChannelSeen(ch.id)
+                        callbacks.onDataChanged()
+                        renderAll()
+                        Toast.makeText(ctx, "已重置「${ch.name}」的已看记录", Toast.LENGTH_SHORT).show()
+                    })
                     acts.add(SheetAction("移除频道", destructive = true) {
                         repo.removeChannel(ch.id)
                         callbacks.onDataChanged()
@@ -529,6 +547,33 @@ object DiscordWatchSheet {
             val allChannels = repo.getChannels()
             val allFeed = repo.getFeed()
             val unreadTotal = allFeed.count { !it.read }
+            val hasTok = repo.hasUserToken()
+            btnTokenCfg.text = if (hasTok) "Token ✓" else "Token"
+            btnTokenCfg.setTextColor(col(ctx, if (hasTok) R.color.on_accent else R.color.text_muted))
+            btnTokenCfg.background = GradientDrawable().apply {
+                cornerRadius = dp(ctx, 9).toFloat()
+                setColor(col(ctx, if (hasTok) R.color.accent else R.color.surface_2))
+                if (!hasTok) setStroke(dp(ctx, 1), col(ctx, R.color.border))
+            }
+            btnTokenCfg.setOnClickListener {
+                VaultSheets.input(
+                    ctx = ctx,
+                    title = "配置个人 Discord Token",
+                    message = "填写后，巡检将直接通过接口按发帖时间精准拉取每个频道最新 25 条帖子，无需跳转网页。\nToken 仅保存在本机，建议低频手动巡检；留空保存则恢复网页巡检。",
+                    hint = "粘贴你的 Discord Token（留空可清除）",
+                    initialValue = repo.getUserToken(),
+                    confirmText = "保存"
+                ) { inputVal ->
+                    repo.setUserToken(inputVal)
+                    renderAll()
+                    val saved = repo.hasUserToken()
+                    Toast.makeText(
+                        ctx,
+                        if (saved) "已启用 Token 直连追新" else "已清除 Token，切回网页巡检",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
 
             // Segmented tab styles
             fun styleTab(tv: TextView, selected: Boolean, label: String) {
