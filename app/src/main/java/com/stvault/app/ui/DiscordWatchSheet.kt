@@ -466,8 +466,13 @@ object DiscordWatchSheet {
 
                 tvRank.text = (ch.priority + 1).toString()
                 tvName.text = ch.name
-                val seenLabel = if (ch.seenPostIds.isEmpty()) "未巡检" else formatShortTime(ch.lastCheckedAt)
-                tvMeta.text = "${ch.category} · $seenLabel"
+                val seenLabel = if (ch.seenPostIds.isEmpty()) "未巡检" else "巡检 ${formatShortTime(ch.lastCheckedAt)}"
+                val topInfo = if (ch.lastTopPostTitle.isNotEmpty()) {
+                    val tTime = if (ch.lastTopPostAt > 0L) " (${formatShortTime(ch.lastTopPostAt)})" else ""
+                    "\n最新：${ch.lastTopPostTitle}$tTime"
+                } else ""
+                tvMeta.maxLines = 2
+                tvMeta.text = "${ch.category} · $seenLabel$topInfo"
 
                 row.setOnClickListener {
                     sheet.dismiss()

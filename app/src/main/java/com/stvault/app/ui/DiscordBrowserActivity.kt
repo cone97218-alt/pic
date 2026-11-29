@@ -194,9 +194,19 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 return false
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (url != null && url.contains("discord.com")) {
+                    view?.evaluateJavascript(WATCH_NET_HOOK_JS, null)
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 binding.pbWebLoading.visibility = View.GONE
                 CookieManager.getInstance().flush()
+                if (url != null && url.contains("discord.com")) {
+                    view?.evaluateJavascript(WATCH_NET_HOOK_JS, null)
+                }
                 injectMobileLayoutHelper()
             }
         }
@@ -1449,65 +1459,117 @@ class DiscordBrowserActivity : AppCompatActivity() {
             binding.btnStopProgress.visibility = View.VISIBLE
             val observedByChannel = LinkedHashMap<String, List<ObservedPost>>(targets.size)
             try {
+                // Ensure read-only network response observer is installed before sweeping
+                evaluateJsSuspend(WATCH_NET_HOOK_JS)
+
                 for ((idx, ch) in targets.withIndex()) {
                     binding.tvHoardProgress.text = "追新 ${idx + 1}/${targets.size} · ${ch.name}"
-                    navigateDiscordSpa(ch.url)
+
+                    // Snapshot state BEFORE navigating so we never read stale DOM from previous channel
+                    val preDomObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                    val preChannelId = preDomObj?.optString("channelId", "").orEmpty().trim()
+                    val preGuildId = preDomObj?.optString("guildId", "").orEmpty().trim()
+                    val preFirstDomId = preDomObj?.optJSONArray("posts")?.optJSONObject(0)?.optString("id", "").orEmpty()
+                    val preCapObj = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                    val preSeq = preCapObj?.optInt("seq", 0) ?: 0
+
+                    val sameChannel = preChannelId == ch.id
+                    val crossGuild = preGuildId.isNotEmpty() && ch.guildId.isNotEmpty() && preGuildId != ch.guildId
+                    var hardReloaded = false
+                    if (sameChannel || crossGuild) {
+                        // Force a real load so Discord fetches fresh server threads instead of showing stale SPA cache
+                        hardReloaded = true
+                        binding.webDiscord.loadUrl(ch.url)
+                    } else {
+                        navigateDiscordSpa(ch.url)
+                    }
 
                     var collected = emptyList<ObservedPost>()
-                    var hardReloaded = false
                     var dateSortAttempted = false
-                    for (attempt in 0 until 20) {
-                        delay(450L)
-                        val raw = evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS)
-                        val obj = unwrapJsJsonObject(raw) ?: continue
-                        val curCid = obj.optString("channelId", "").trim()
-                        val mode = obj.optString("mode", "loading")
-                        val arr = obj.optJSONArray("posts") ?: JSONArray()
-                        val parsed = parseObservedPosts(arr, ch)
-                        val channelMatches = curCid == ch.id || curCid.isEmpty()
-                        if (mode != "loading" && parsed.isNotEmpty() && (channelMatches || attempt >= 5)) {
-                            // For Forum channels, ensure Discord's sort dropdown is set to「发帖时间 / Date Posted」
-                            // (default is "Recently Active", which hides newly posted threads behind bumped old ones!)
-                            if (mode == "forum" && !dateSortAttempted) {
+                    for (attempt in 0 until 22) {
+                        delay(420L)
+                        // Re-ensure hook after any full page load
+                        if (hardReloaded && attempt <= 3) {
+                            evaluateJsSuspend(WATCH_NET_HOOK_JS)
+                        }
+
+                        // 1) Primary source: read-only intercepted Discord API JSON (full 25-50 threads!)
+                        val capObj = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                        val capSeq = capObj?.optInt("seq", 0) ?: 0
+                        val capByDate = capObj?.optBoolean("byDate", false) ?: false
+                        val capPosts = capObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                        val hasFreshNet = capSeq > preSeq && capPosts.isNotEmpty()
+
+                        // 2) Secondary source: DOM scan (strictly guarded against stale previous-channel cards)
+                        val domObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                        val curCid = domObj?.optString("channelId", "").orEmpty().trim()
+                        val mode = domObj?.optString("mode", "loading").orEmpty()
+                        val domPosts = domObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                        val domFirstId = domPosts.firstOrNull()?.postId.orEmpty()
+                        val domChanged = domFirstId.isNotEmpty() && (sameChannel || domFirstId != preFirstDomId)
+                        val hasFreshDom = mode != "loading" && curCid == ch.id && domPosts.isNotEmpty() && domChanged
+
+                        if (hasFreshNet || hasFreshDom) {
+                            val isForum = mode == "forum" || (hasFreshNet && capObj?.optString("kind") == "forum")
+                            if (isForum && !capByDate && !dateSortAttempted) {
                                 dateSortAttempted = true
                                 val sortRes = evaluateJsSuspend(OPEN_FORUM_SORT_MENU_JS).orEmpty()
                                 if (sortRes.contains("OPENED")) {
                                     delay(260L)
                                     val clickRes = evaluateJsSuspend(CLICK_FORUM_DATE_SORT_OPTION_JS).orEmpty()
                                     if (clickRes.contains("CLICKED")) {
-                                        // Wait for Discord to re-fetch and re-render posts sorted by publish time
-                                        delay(850L)
+                                        val seqBeforeSort = capSeq
+                                        // Wait for Discord's sorted /threads/search response to arrive (up to ~2.8s)
+                                        var sortedCapPosts = emptyList<ObservedPost>()
+                                        for (w in 0 until 7) {
+                                            delay(400L)
+                                            val afterSortCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                                            val newSeq = afterSortCap?.optInt("seq", 0) ?: 0
+                                            if (newSeq > seqBeforeSort) {
+                                                sortedCapPosts = afterSortCap?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                                break
+                                            }
+                                        }
                                         evaluateJsSuspend(DISMISS_FORUM_SORT_MENU_JS)
-                                        val sortedObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
-                                        val sortedParsed = sortedObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                                        collected = if (sortedParsed.isNotEmpty()) sortedParsed else parsed
+                                        val sortedDom = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                                            ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                        collected = mergeObservedLists(sortedCapPosts, sortedDom, capPosts, domPosts)
                                         break
                                     } else {
                                         evaluateJsSuspend(DISMISS_FORUM_SORT_MENU_JS)
                                     }
                                 }
                             }
-                            collected = parsed
-                            // If only 1-2 posts rendered on the very first check, wait one brief tick for full viewport
-                            if (parsed.size <= 2 && attempt < 5) {
-                                delay(400L)
-                                val retryObj = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
-                                val retryParsed = retryObj?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
-                                if (retryParsed.size > collected.size) collected = retryParsed
+                            // Merge network-captured full list with DOM list (network data takes precedence)
+                            collected = mergeObservedLists(capPosts, domPosts)
+                            if (collected.size <= 2 && attempt < 6) {
+                                delay(450L)
+                                val retryCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                                    ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                val retryDom = unwrapJsJsonObject(evaluateJsSuspend(CHANNEL_POSTS_SCAN_JS))
+                                    ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                                collected = mergeObservedLists(retryCap, retryDom, collected)
                             }
                             break
                         }
-                        // If SPA route didn't switch guilds or posts haven't mounted after ~2s, do a real loadUrl fallback
-                        if (!hardReloaded && attempt == 4) {
+
+                        // If SPA route didn't trigger fresh fetch/render after ~2.1s, force a real loadUrl
+                        if (!hardReloaded && attempt == 5) {
                             hardReloaded = true
                             binding.webDiscord.loadUrl(ch.url)
                         }
+                    }
+                    // Final fallback: if network cache from earlier browsing exists for this channel, use it
+                    if (collected.isEmpty()) {
+                        val fallbackCap = unwrapJsJsonObject(evaluateJsSuspend(readWatchCaptureJs(ch.id)))
+                            ?.optJSONArray("posts")?.let { parseObservedPosts(it, ch) }.orEmpty()
+                        if (fallbackCap.isNotEmpty()) collected = fallbackCap
                     }
                     if (collected.isNotEmpty()) {
                         observedByChannel[ch.id] = collected
                     }
                     if (idx < targets.lastIndex) {
-                        delay(240L)
+                        delay(260L)
                     }
                 }
 
@@ -1543,6 +1605,27 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 watchSweepJob = null
             }
         }
+    }
+
+    private fun readWatchCaptureJs(channelId: String): String {
+        val cid = JSONObject.quote(channelId)
+        return "(function(){try{return window.__stGetWatchCapture ? window.__stGetWatchCapture($cid) : '{}';}catch(e){return '{}';}})();"
+    }
+
+    private fun mergeObservedLists(vararg lists: List<ObservedPost>): List<ObservedPost> {
+        val byId = LinkedHashMap<String, ObservedPost>()
+        for (list in lists) {
+            for (p in list) {
+                if (p.postId.isBlank()) continue
+                val prev = byId[p.postId]
+                if (prev == null) {
+                    byId[p.postId] = p
+                } else if (prev.author.isBlank() && p.author.isNotBlank()) {
+                    byId[p.postId] = prev.copy(author = p.author)
+                }
+            }
+        }
+        return byId.values.sortedByDescending { it.postId.toLongOrNull() ?: 0L }
     }
 
     private fun parseObservedPosts(arr: JSONArray, ch: WatchedChannel): List<ObservedPost> {
@@ -2017,6 +2100,226 @@ class DiscordBrowserActivity : AppCompatActivity() {
          * Lightweight one-shot DOM reader for「追新」sweep.
          * Supports both Discord Forum channels and standard Text channels.
          */
+        /**
+         * Userscript-style read-only fetch/XHR observer:
+         * Passively captures full structured thread/message JSON that Discord Web itself fetches
+         * (25-50 posts per request), avoiding DOM virtualization limits without touching tokens or sending extra requests.
+         */
+        private val WATCH_NET_HOOK_JS = """
+            (function() {
+              try {
+                if (window.__stWatchHooked) return 'ALREADY';
+                window.__stWatchHooked = true;
+                var store = (window.__stWatchStore = window.__stWatchStore || {});
+                var globalSeq = 1;
+
+                function ensureBucket(cid) {
+                  if (!cid) return null;
+                  if (!store[cid]) {
+                    store[cid] = { seq: 0, byDate: false, kind: 'forum', updatedAt: 0, map: {} };
+                  }
+                  return store[cid];
+                }
+
+                function currentGuildFromLoc() {
+                  var m = /\/channels\/(\d{15,22})/.exec(location.pathname || '');
+                  return m ? m[1] : '';
+                }
+
+                function pickAuthor(msg) {
+                  if (!msg || !msg.author) return '';
+                  return String(msg.author.global_name || msg.author.username || '').trim();
+                }
+
+                function ingestJson(url, data) {
+                  if (!url || !data) return;
+                  var u = String(url);
+                  if (u.indexOf('/api/') === -1) return;
+
+                  // 1) Forum search: /api/v9/channels/<cid>/threads/search
+                  var fm = /\/channels\/(\d{15,22})\/threads\/(search|archived)/.exec(u);
+                  if (fm && Array.isArray(data.threads)) {
+                    var cid = fm[1];
+                    var bucket = ensureBucket(cid);
+                    if (!bucket) return;
+                    var authorByThread = {};
+                    if (Array.isArray(data.first_messages)) {
+                      for (var a = 0; a < data.first_messages.length; a++) {
+                        var m0 = data.first_messages[a];
+                        if (m0 && m0.channel_id) {
+                          var an = pickAuthor(m0);
+                          if (an) authorByThread[String(m0.channel_id)] = an;
+                        }
+                      }
+                    }
+                    var fallbackGuild = currentGuildFromLoc();
+                    var added = 0;
+                    for (var i = 0; i < data.threads.length; i++) {
+                      var t = data.threads[i];
+                      if (!t || !t.id || !t.name) continue;
+                      var tid = String(t.id);
+                      if (!/^\d{15,22}$/.test(tid)) continue;
+                      var gid = t.guild_id ? String(t.guild_id) : fallbackGuild;
+                      var author = authorByThread[tid] || (bucket.map[tid] && bucket.map[tid].author) || '';
+                      bucket.map[tid] = {
+                        id: tid,
+                        title: String(t.name).replace(/\s+/g, ' ').trim().slice(0, 140),
+                        author: author.slice(0, 40),
+                        url: gid ? ('https://discord.com/channels/' + gid + '/' + tid) : ('https://discord.com/channels/@me/' + tid)
+                      };
+                      added++;
+                    }
+                    if (added > 0) {
+                      bucket.kind = 'forum';
+                      if (u.indexOf('sort_by=creation_time') !== -1) bucket.byDate = true;
+                      bucket.seq = ++globalSeq;
+                      bucket.updatedAt = Date.now();
+                    }
+                    return;
+                  }
+
+                  // 2) Guild active threads: /api/v9/guilds/<gid>/threads/active
+                  var gm = /\/guilds\/(\d{15,22})\/threads\/active/.exec(u);
+                  if (gm && Array.isArray(data.threads)) {
+                    var gid2 = gm[1];
+                    var touched = {};
+                    for (var j = 0; j < data.threads.length; j++) {
+                      var t2 = data.threads[j];
+                      if (!t2 || !t2.id || !t2.name || !t2.parent_id) continue;
+                      var pcid = String(t2.parent_id);
+                      var tid2 = String(t2.id);
+                      var b2 = ensureBucket(pcid);
+                      if (!b2) continue;
+                      var prevAuth = (b2.map[tid2] && b2.map[tid2].author) || '';
+                      b2.map[tid2] = {
+                        id: tid2,
+                        title: String(t2.name).replace(/\s+/g, ' ').trim().slice(0, 140),
+                        author: prevAuth,
+                        url: 'https://discord.com/channels/' + (t2.guild_id ? String(t2.guild_id) : gid2) + '/' + tid2
+                      };
+                      touched[pcid] = true;
+                    }
+                    for (var k in touched) {
+                      store[k].seq = ++globalSeq;
+                      store[k].updatedAt = Date.now();
+                    }
+                    return;
+                  }
+
+                  // 3) Standard text channel messages: /api/v9/channels/<cid>/messages
+                  var mm = /\/channels\/(\d{15,22})\/messages(?:\?|$)/.exec(u);
+                  if (mm && Array.isArray(data)) {
+                    var mcid = mm[1];
+                    var mb = ensureBucket(mcid);
+                    if (!mb) return;
+                    var mgid = currentGuildFromLoc();
+                    var mAdded = 0;
+                    for (var x = 0; x < data.length; x++) {
+                      var msg = data[x];
+                      if (!msg || !msg.id) continue;
+                      var mid = String(msg.id);
+                      var hasAtt = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+                      var rawText = msg.content ? String(msg.content).trim() : '';
+                      var firstLine = '';
+                      if (rawText) {
+                        var lines = rawText.split(/\r?\n/);
+                        for (var li = 0; li < lines.length; li++) {
+                          var lt = lines[li].replace(/\s+/g, ' ').trim();
+                          if (lt) { firstLine = lt; break; }
+                        }
+                      }
+                      if (!firstLine && hasAtt) {
+                        firstLine = String(msg.attachments[0].filename || '').trim();
+                      }
+                      if (!firstLine || (!hasAtt && firstLine.length < 18)) continue;
+                      mb.map[mid] = {
+                        id: mid,
+                        title: firstLine.slice(0, 140),
+                        author: pickAuthor(msg).slice(0, 40),
+                        url: mgid ? ('https://discord.com/channels/' + mgid + '/' + mcid + '/' + mid) : ''
+                      };
+                      mAdded++;
+                    }
+                    if (mAdded > 0) {
+                      mb.kind = 'text';
+                      mb.seq = ++globalSeq;
+                      mb.updatedAt = Date.now();
+                    }
+                  }
+                }
+
+                // Wrap window.fetch (read-only clone)
+                if (typeof window.fetch === 'function') {
+                  var origFetch = window.fetch;
+                  window.fetch = function(input, init) {
+                    var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                    var p = origFetch.apply(this, arguments);
+                    if (reqUrl && (reqUrl.indexOf('/threads/') !== -1 || reqUrl.indexOf('/messages') !== -1)) {
+                      p.then(function(resp) {
+                        try {
+                          if (resp && resp.ok && typeof resp.clone === 'function') {
+                            resp.clone().json().then(function(j) { ingestJson(reqUrl, j); }).catch(function(){});
+                          }
+                        } catch (e) {}
+                      }).catch(function(){});
+                    }
+                    return p;
+                  };
+                }
+
+                // Wrap XMLHttpRequest (Discord Web frequently uses XHR for API calls!)
+                if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+                  var origOpen = window.XMLHttpRequest.prototype.open;
+                  var origSend = window.XMLHttpRequest.prototype.send;
+                  window.XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__stUrl = url ? String(url) : '';
+                    return origOpen.apply(this, arguments);
+                  };
+                  window.XMLHttpRequest.prototype.send = function() {
+                    var self = this;
+                    var u = self.__stUrl || '';
+                    if (u && (u.indexOf('/threads/') !== -1 || u.indexOf('/messages') !== -1)) {
+                      self.addEventListener('load', function() {
+                        try {
+                          if (self.status >= 200 && self.status < 300) {
+                            var txt = self.responseText;
+                            if (txt && (txt[0] === '{' || txt[0] === '[')) {
+                              ingestJson(u, JSON.parse(txt));
+                            }
+                          }
+                        } catch (e) {}
+                      });
+                    }
+                    return origSend.apply(this, arguments);
+                  };
+                }
+
+                window.__stGetWatchCapture = function(cid) {
+                  var b = store[cid];
+                  if (!b) return JSON.stringify({ seq: 0, byDate: false, kind: '', posts: [] });
+                  var arr = [];
+                  for (var id in b.map) {
+                    if (Object.prototype.hasOwnProperty.call(b.map, id)) arr.push(b.map[id]);
+                  }
+                  arr.sort(function(a, b2) {
+                    if (a.id.length !== b2.id.length) return b2.id.length - a.id.length;
+                    return a.id < b2.id ? 1 : (a.id > b2.id ? -1 : 0);
+                  });
+                  return JSON.stringify({
+                    seq: b.seq,
+                    byDate: !!b.byDate,
+                    kind: b.kind || 'forum',
+                    posts: arr.slice(0, 50)
+                  });
+                };
+
+                return 'HOOKED';
+              } catch (e) {
+                return 'ERR';
+              }
+            })();
+        """.trimIndent()
+
         private val CHANNEL_POSTS_SCAN_JS = """
             (function() {
               try {
@@ -2234,7 +2537,7 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 }
                 if (!btn) return 'NO_BTN';
                 var label = ((btn.textContent || '') + ' ' + (btn.getAttribute('aria-label') || '')).trim();
-                if (/(发帖时间|发布时间|Date Posted|Newest)/i.test(label) && !/(最近活跃|Recently Active)/i.test(label)) {
+                if (/(发帖时间|发布时间|发布日期|创建时间|最新|Date Posted|Creation Time|Newest)/i.test(label) && !/(最近活跃|Recently Active)/i.test(label)) {
                   return 'ALREADY_DATE';
                 }
                 btn.click();
@@ -2254,7 +2557,7 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 var items = document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], div[class*="menu_"] [class*="item_"], div[class*="popout_"] [role="button"]');
                 for (var i = 0; i < items.length; i++) {
                   var txt = (items[i].textContent || '').replace(/\s+/g, ' ').trim();
-                  if (/(发帖时间|发布时间|Date Posted|Newest)/i.test(txt) && !/(最近活跃|Recently Active)/i.test(txt)) {
+                  if (/(发帖时间|发布时间|发布日期|创建时间|最新|Date Posted|Creation Time|Newest)/i.test(txt) && !/(最近活跃|Recently Active)/i.test(txt)) {
                     items[i].click();
                     return 'CLICKED';
                   }

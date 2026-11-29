@@ -23,7 +23,9 @@ data class WatchedChannel(
     val priority: Int = 0,
     val seenPostIds: List<String> = emptyList(),
     val lastMaxPostId: Long = 0L,
-    val lastCheckedAt: Long = 0L
+    val lastCheckedAt: Long = 0L,
+    val lastTopPostTitle: String = "",
+    val lastTopPostAt: Long = 0L
 )
 
 data class ObservedPost(
@@ -102,7 +104,9 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                         priority = o.optInt("priority", i),
                         seenPostIds = seen,
                         lastMaxPostId = derivedMaxId,
-                        lastCheckedAt = o.optLong("lastCheckedAt", 0L)
+                        lastCheckedAt = o.optLong("lastCheckedAt", 0L),
+                        lastTopPostTitle = o.optString("lastTopPostTitle", "").trim(),
+                        lastTopPostAt = o.optLong("lastTopPostAt", 0L)
                     )
                 )
             }
@@ -178,6 +182,8 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                         put("seenPostIds", seenArr)
                         put("lastMaxPostId", c.lastMaxPostId)
                         put("lastCheckedAt", c.lastCheckedAt)
+                        if (c.lastTopPostTitle.isNotEmpty()) put("lastTopPostTitle", c.lastTopPostTitle)
+                        if (c.lastTopPostAt > 0L) put("lastTopPostAt", c.lastTopPostAt)
                     }
                 )
             }
@@ -432,13 +438,16 @@ class DiscordWatchRepository private constructor(private val appContext: Context
 
             val maxObservedId = obs.mapNotNull { it.postId.toLongOrNull() }.maxOrNull() ?: 0L
             val nextMaxId = max(prevMaxId, maxObservedId)
+            val topObs = obs.firstOrNull()
             val updatedSeen = LinkedHashSet<String>(oldSeen.size + obs.size)
             updatedSeen.addAll(ch.seenPostIds)
             for (p in obs) updatedSeen.add(p.postId)
             channels[i] = ch.copy(
                 seenPostIds = updatedSeen.toList().takeLast(MAX_SEEN_PER_CHANNEL),
                 lastMaxPostId = nextMaxId,
-                lastCheckedAt = now
+                lastCheckedAt = now,
+                lastTopPostTitle = topObs?.title?.take(50) ?: ch.lastTopPostTitle,
+                lastTopPostAt = topObs?.discoveredAt?.takeIf { it > 0L } ?: ch.lastTopPostAt
             )
         }
 
