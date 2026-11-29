@@ -192,6 +192,7 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                     val title = t.optString("name").replace(Regex("\\s+"), " ").trim()
                     if (tid.isEmpty() || title.isEmpty()) continue
                     val gid = t.optString("guild_id").trim().ifEmpty { ch.guildId }
+                    val isPinned = (t.optInt("flags", 0) and 2) != 0 // Discord ChannelFlags.PINNED = 1 << 1
                     val author = authorByThread[tid].orEmpty()
                     val realTs = snowflakeToEpochMs(tid).takeIf { it > 0L } ?: (now - i)
                     val postUrl = if (gid.isNotEmpty()) {
@@ -209,7 +210,8 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                         url = postUrl,
                         discoveredAt = realTs
                     )
-                    if (!isFirstTime && (tid in seenSet || (realTs > 0L && realTs < recentCutoff))) {
+                    // Never let old pinned threads at the top of page 1 prematurely halt pagination
+                    if (!isFirstTime && !isPinned && (tid in seenSet || (realTs > 0L && realTs < recentCutoff))) {
                         reachedBoundary = true
                     }
                 }
