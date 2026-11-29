@@ -857,6 +857,19 @@
             const r = await mainFetch('/api/themes/save', { method: 'POST', headers, body: JSON.stringify(themeObj) });
             if (!r.ok) throw new Error('保存美化失败');
             try {
+                // Keep native ST #themes dropdown in sync even without st-theme-companion
+                const themeSel = mainDoc.getElementById('themes');
+                if (themeSel && themeObj.name) {
+                    const exists = Array.from(themeSel.options || []).some(o => o.value === themeObj.name || o.textContent === themeObj.name);
+                    if (!exists) {
+                        const opt = mainDoc.createElement('option');
+                        opt.value = themeObj.name;
+                        opt.textContent = themeObj.name;
+                        themeSel.appendChild(opt);
+                    }
+                }
+            } catch (_) {}
+            try {
                 const tags = Array.isArray(item.tags) ? item.tags : [];
                 const category = typeof item.category === 'string' ? item.category : (typeof item.folder === 'string' ? item.folder : '');
                 mainDoc.dispatchEvent(new CustomEvent('stvault:themePushed', {
@@ -887,11 +900,18 @@
             return;
         }
         if (item.kind === 'preset') {
-            headers['Content-Type'] = 'application/json';
             const preset = JSON.parse(text());
+            const presetName = stripExt(item.name || item.fileName);
+            const ctx = contextApi();
+            const pm = typeof ctx.getPresetManager === 'function' ? ctx.getPresetManager('openai') : null;
+            if (pm && typeof pm.savePreset === 'function') {
+                await pm.savePreset(presetName, preset);
+                return;
+            }
+            headers['Content-Type'] = 'application/json';
             const r = await mainFetch('/api/presets/save', {
                 method: 'POST', headers,
-                body: JSON.stringify({ name: stripExt(item.name || item.fileName), apiId: 'openai', preset })
+                body: JSON.stringify({ name: presetName, apiId: 'openai', preset })
             });
             if (!r.ok) throw new Error('保存预设失败');
             return;
@@ -906,6 +926,11 @@
             for (const s of list) cur.push(s);
             settings.regex = cur;
             await saveStSettings();
+            try {
+                if (ctx.eventSource && ctx.eventTypes && ctx.eventTypes.SETTINGS_UPDATED) {
+                    await ctx.eventSource.emit(ctx.eventTypes.SETTINGS_UPDATED);
+                }
+            } catch (_) {}
             return;
         }
         if (item.kind === 'qr') {
@@ -934,24 +959,72 @@
         }
     }
 
+    async function refreshTavernUi(touchedKinds, touchedWorldbooks) {
+        const ctx = contextApi();
+        if (touchedKinds.has('character')) {
+            try {
+                if (typeof ctx.getCharacters === 'function') {
+                    await ctx.getCharacters();
+                }
+            } catch (e) {
+                log('刷新角色卡列表失败：' + (e && e.message ? e.message : String(e)));
+            }
+        }
+        if (touchedKinds.has('worldbook')) {
+            try {
+                if (typeof ctx.updateWorldInfoList === 'function') {
+                    await ctx.updateWorldInfoList();
+                }
+                const selEl = mainDoc.getElementById('world_editor_select');
+                const curName = selEl && selEl.selectedOptions && selEl.selectedOptions[0]
+                    ? String(selEl.selectedOptions[0].textContent || '').trim()
+                    : '';
+                if (curName && touchedWorldbooks.has(curName) && typeof ctx.reloadWorldInfoEditor === 'function') {
+                    await ctx.reloadWorldInfoEditor(curName, true);
+                }
+            } catch (e) {
+                log('刷新世界书列表失败：' + (e && e.message ? e.message : String(e)));
+            }
+        }
+        if (touchedKinds.has('background')) {
+            try {
+                const bgModUrl = new URL('/scripts/backgrounds.js', mainWin.location.href).href;
+                const bgMod = await import(bgModUrl);
+                if (bgMod && typeof bgMod.getBackgrounds === 'function') {
+                    await bgMod.getBackgrounds();
+                }
+            } catch (_) {}
+        }
+    }
+
     async function processOutbox() {
         const listed = await callTool('stvault_outbox_list', {});
         const items = (listed && Array.isArray(listed.items)) ? listed.items : [];
         if (items.length === 0) return;
 
         let okCount = 0;
+        const touchedKinds = new Set();
+        const touchedWorldbooks = new Set();
         for (const item of items) {
             try {
                 const bytes = await fetchOutboxBytes(item.id);
                 await installIntoTavern(item, bytes);
                 await callTool('stvault_outbox_ack', { id: item.id });
                 okCount++;
+                if (item.kind) touchedKinds.add(item.kind);
+                if (item.kind === 'worldbook') {
+                    const wbName = String(item.name || item.fileName || '').replace(/\.json$/i, '').trim();
+                    if (wbName) touchedWorldbooks.add(wbName);
+                }
                 log('已装入：' + item.name);
             } catch (e) {
                 log('装入失败（' + item.name + '）：' + e.message);
             }
         }
-        if (okCount > 0) await syncInventory();
+        if (okCount > 0) {
+            await refreshTavernUi(touchedKinds, touchedWorldbooks);
+            await syncInventory();
+        }
     }
 
     async function pollOnce() {
@@ -1139,7 +1212,7 @@
         return `
 <div class="inline-drawer">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>酒馆匣互联 <span style="font-weight:normal;opacity:.55;font-size:11px;">v1.15.2</span></b>
+    <b>酒馆匣互联 <span style="font-weight:normal;opacity:.55;font-size:11px;">v1.15.19</span></b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content">
