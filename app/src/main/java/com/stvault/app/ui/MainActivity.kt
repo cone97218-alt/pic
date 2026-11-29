@@ -152,6 +152,8 @@ class MainActivity : AppCompatActivity() {
             runFolderScan(uri)
         }
 
+    private val scrollFabHiders = mutableListOf<UxHelpers.ScrollFabAutoHider>()
+
     // 10. Return from All Files Access settings -> auto re-try TT folder scan
     private val allFilesPermLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -437,6 +439,56 @@ class MainActivity : AppCompatActivity() {
         switchWorkspace(lastWs)
         handleIncomingShareIntent(intent)
         maybeAutoStartTavernBridge()
+
+        // Tap workspace title to smoothly scroll current list back to top
+        binding.tvWorkspaceTitle.setOnClickListener { v ->
+            UxHelpers.hapticTick(v)
+            scrollActiveWorkspaceToTop()
+        }
+
+        // Hierarchical Back navigation: Close Drawer -> Exit Multi-Select -> Clear Active Search -> Exit App
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (binding.drawerLayout.isDrawerOpen(GravityCompat.START)) {
+                    binding.drawerLayout.closeDrawer(GravityCompat.START)
+                    return
+                }
+                if (batchMode) {
+                    exitBatchMode()
+                    return
+                }
+                val activeSearch = currentActiveSearchBox()
+                if (activeSearch != null && !activeSearch.text.isNullOrEmpty()) {
+                    activeSearch.setText("")
+                    UxHelpers.hideKeyboard(activeSearch)
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        })
+    }
+
+    private fun currentActiveSearchBox(): android.widget.EditText? = when (activeWorkspace) {
+        "themes" -> if (activeThemeTab == "vault") binding.etSearch else null
+        "characters" -> binding.wsCharacters.etCharSearch
+        "worldbooks" -> binding.wsWorldBooks.etWbSearch
+        "presets" -> binding.wsPresets.etPresetSearch
+        "components" -> binding.wsComponents.etCompSearch
+        else -> null
+    }
+
+    private fun scrollActiveWorkspaceToTop() {
+        val rv = when (activeWorkspace) {
+            "themes" -> if (vaultModeBgs) binding.rvBackgrounds else binding.rvVault
+            "characters" -> binding.wsCharacters.rvCharacters
+            "worldbooks" -> binding.wsWorldBooks.rvWorldBooks
+            "presets" -> binding.wsPresets.rvPresets
+            "components" -> binding.wsComponents.rvComponents
+            else -> null
+        } ?: return
+        rv.smoothScrollToPosition(0)
     }
 
     private fun maybeAutoStartTavernBridge() {
@@ -461,6 +513,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         applyBottomBarVisibility()
+        scrollFabHiders.forEach { it.applyInitialState() }
         refreshActiveWorkspace()
         libRepo.refreshCounts()
         binding.drawer.tvDrawerInboxStatus.text = if (com.stvault.app.core.InboxManager.isDiscordConfigured(this)) {
@@ -698,7 +751,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 6. Quick Top / Bottom Scroll Jump Buttons across all 5 workspaces
+        scrollFabHiders.clear()
         bindQuickScrollJump(binding.rvVault, binding.boxVaultScrollJump, binding.btnVaultScrollTop, binding.btnVaultScrollBottom)
+        UxHelpers.attachAutoHideKeyboardOnScroll(binding.rvBackgrounds) { currentFocus }
         bindQuickScrollJump(binding.wsCharacters.rvCharacters, binding.wsCharacters.boxCharScrollJump, binding.wsCharacters.btnCharScrollTop, binding.wsCharacters.btnCharScrollBottom)
         bindQuickScrollJump(binding.wsWorldBooks.rvWorldBooks, binding.wsWorldBooks.boxWbScrollJump, binding.wsWorldBooks.btnWbScrollTop, binding.wsWorldBooks.btnWbScrollBottom)
         bindQuickScrollJump(binding.wsPresets.rvPresets, binding.wsPresets.boxPresetScrollJump, binding.wsPresets.btnPresetScrollTop, binding.wsPresets.btnPresetScrollBottom)
@@ -711,24 +766,43 @@ class MainActivity : AppCompatActivity() {
         btnTop: View,
         btnBottom: View
     ) {
+        val hider = UxHelpers.ScrollFabAutoHider(
+            fabView = box,
+            autoHideEnabled = { UxHelpers.isAutoHideScrollFab(this) }
+        )
+        scrollFabHiders.add(hider)
         fun updateVisibility() {
             val count = rv.adapter?.itemCount ?: 0
-            box.visibility = if (count >= 6) View.VISIBLE else View.GONE
+            if (count < 6) {
+                box.visibility = View.GONE
+            } else if (!UxHelpers.isAutoHideScrollFab(this)) {
+                box.alpha = 1f
+                box.visibility = View.VISIBLE
+            }
         }
+        hider.applyInitialState()
         rv.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
-                updateVisibility()
+                val count = rv.adapter?.itemCount ?: 0
+                if (count >= 6) {
+                    hider.onScrolled(dy)
+                } else {
+                    box.visibility = View.GONE
+                }
             }
         })
+        UxHelpers.attachAutoHideKeyboardOnScroll(rv) { currentFocus }
         rv.adapter?.registerAdapterDataObserver(object : androidx.recyclerview.widget.RecyclerView.AdapterDataObserver() {
             override fun onChanged() = updateVisibility()
             override fun onItemRangeInserted(positionStart: Int, itemCount: Int) = updateVisibility()
             override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) = updateVisibility()
         })
         btnTop.setOnClickListener {
+            UxHelpers.hapticTick(it)
             rv.scrollToPosition(0)
         }
         btnBottom.setOnClickListener {
+            UxHelpers.hapticTick(it)
             val last = (rv.adapter?.itemCount ?: 0) - 1
             if (last >= 0) rv.scrollToPosition(last)
         }
@@ -822,11 +896,13 @@ class MainActivity : AppCompatActivity() {
 
         // Global Cross-Module Search inside Drawer
         drawerSearchAdapter = DrawerGlobalSearchAdapter { hit ->
+            val drawerQ = binding.drawer.etDrawerGlobalSearch.text?.toString()?.trim().orEmpty()
+            UxHelpers.hideKeyboard(binding.drawer.etDrawerGlobalSearch)
             binding.drawerLayout.closeDrawer(GravityCompat.START)
             when (hit.module) {
-                "characters" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_CHARACTER, hit.id, hit.targetTab, hit.targetKey)
-                "worldbooks" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_WORLDBOOK, hit.id, hit.targetTab, hit.targetKey)
-                "presets" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_PRESET, hit.id, hit.targetTab, hit.targetKey)
+                "characters" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_CHARACTER, hit.id, hit.targetTab, hit.targetKey, searchQuery = drawerQ)
+                "worldbooks" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_WORLDBOOK, hit.id, hit.targetTab, hit.targetKey, searchQuery = drawerQ)
+                "presets" -> ResourceDetailActivity.open(this, ResourceDetailActivity.TYPE_PRESET, hit.id, hit.targetTab, hit.targetKey, searchQuery = drawerQ)
                 "themes" -> repo.getSourceById(hit.id)?.let { showSourceDetailDialog(it) }
                 "backgrounds" -> bgRepo.getById(hit.id)?.let { showBgActionMenu(it) }
                 "components" -> libRepo.getComponentById(hit.id)?.let { showComponentDetailDialog(it) }
@@ -834,6 +910,11 @@ class MainActivity : AppCompatActivity() {
         }
         binding.drawer.rvDrawerGlobalSearch.layoutManager = LinearLayoutManager(this)
         binding.drawer.rvDrawerGlobalSearch.adapter = drawerSearchAdapter
+        UxHelpers.attachAutoHideKeyboardOnScroll(binding.drawer.rvDrawerGlobalSearch) { currentFocus }
+        binding.drawer.etDrawerGlobalSearch.setOnEditorActionListener { v, _, _ ->
+            UxHelpers.hideKeyboard(v)
+            true
+        }
 
         binding.drawer.btnDrawerSearchClear.setOnClickListener {
             binding.drawer.etDrawerGlobalSearch.setText("")
@@ -952,6 +1033,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectThemeDockTab(tab: String) {
+        if (tab == activeThemeTab && tab == "vault" &&
+            binding.tabVault.visibility == View.VISIBLE &&
+            (binding.rvVault.canScrollVertically(-1) || binding.rvBackgrounds.canScrollVertically(-1))
+        ) {
+            UxHelpers.hapticTick(binding.root)
+            scrollActiveWorkspaceToTop()
+            return
+        }
         activeThemeTab = tab
         if (tab != "vault" && batchMode) exitBatchMode()
         binding.tabCache.visibility = if (tab == "cache") View.VISIBLE else View.GONE
@@ -2571,6 +2660,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindDebouncedSearch(et: android.widget.EditText, onTrigger: () -> Unit) {
+        UxHelpers.attachInlineClearButton(et)
         et.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -3707,6 +3797,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleBatchSelection(id: String) {
+        UxHelpers.hapticTick(binding.root)
         if (id in batchSelectedIds) batchSelectedIds.remove(id) else batchSelectedIds.add(id)
         syncBatchUi()
     }

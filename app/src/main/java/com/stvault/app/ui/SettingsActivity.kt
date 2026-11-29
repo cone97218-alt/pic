@@ -101,6 +101,16 @@ class SettingsActivity : AppCompatActivity() {
         binding.swGroupVersions.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("group_versions", isChecked).apply()
         }
+        binding.swAutoHideScrollFab.isChecked = UxHelpers.isAutoHideScrollFab(this)
+        binding.swAutoHideScrollFab.setOnCheckedChangeListener { v, isChecked ->
+            UxHelpers.hapticTick(v)
+            prefs.edit().putBoolean(UxHelpers.PREF_AUTO_HIDE_SCROLL_FAB, isChecked).apply()
+        }
+        binding.swHapticFeedback.isChecked = UxHelpers.isHapticEnabled(this)
+        binding.swHapticFeedback.setOnCheckedChangeListener { v, isChecked ->
+            prefs.edit().putBoolean(UxHelpers.PREF_HAPTIC_ENABLED, isChecked).apply()
+            if (isChecked) UxHelpers.hapticTick(v)
+        }
         binding.swGroupThemeVariants.isChecked = prefs.getBoolean("group_theme_variants", true)
         binding.swGroupThemeVariants.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("group_theme_variants", isChecked).apply()

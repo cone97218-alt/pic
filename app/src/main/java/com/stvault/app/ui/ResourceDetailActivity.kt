@@ -79,11 +79,18 @@ class ResourceDetailActivity : AppCompatActivity() {
     private var pendingTargetTab: String = ""
     private var pendingTargetKey: String = ""
     private var pendingSearchQuery: String = ""
+    private var incomingHighlightQuery: String = ""
+    private var preserveTabAfterReload: String = ""
+    private var preserveScrollAfterReload: Pair<Int, Int>? = null
+    private lateinit var detailScrollFabHider: UxHelpers.ScrollFabAutoHider
 
     private val codeEditorLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
             if (res.resultCode == RESULT_OK) {
                 setResult(RESULT_OK)
+                saveCurrentTabScroll()
+                preserveTabAfterReload = activeTabKey
+                preserveScrollAfterReload = tabScrollPositions[activeTabKey]
                 reloadById()
             }
         }
@@ -131,6 +138,7 @@ class ResourceDetailActivity : AppCompatActivity() {
         pendingTargetTab = intent.getStringExtra(EXTRA_TARGET_TAB) ?: ""
         pendingTargetKey = intent.getStringExtra(EXTRA_TARGET_KEY) ?: ""
         pendingSearchQuery = intent.getStringExtra(EXTRA_SEARCH_QUERY) ?: ""
+        incomingHighlightQuery = pendingSearchQuery
 
         detailAdapter = DetailItemsAdapter(editorialStyle) { raw, onDone ->
             lifecycleScope.launch {
@@ -153,31 +161,55 @@ class ResourceDetailActivity : AppCompatActivity() {
         binding.btnDetailExport.setOnClickListener { exportCurrentResource() }
         binding.btnDetailMore.setOnClickListener { showMoreActionsMenu() }
 
+        detailScrollFabHider = UxHelpers.ScrollFabAutoHider(
+            fabView = binding.boxDetailScrollJump,
+            autoHideEnabled = { UxHelpers.isAutoHideScrollFab(this) }
+        )
         fun updateScrollJumpVisibility() {
             val count = binding.rvDetail.adapter?.itemCount ?: 0
-            binding.boxDetailScrollJump.visibility = if (count >= 4) View.VISIBLE else View.GONE
+            if (count < 4) {
+                binding.boxDetailScrollJump.visibility = View.GONE
+            } else if (!UxHelpers.isAutoHideScrollFab(this)) {
+                binding.boxDetailScrollJump.alpha = 1f
+                binding.boxDetailScrollJump.visibility = View.VISIBLE
+            }
         }
+        detailScrollFabHider.applyInitialState()
         binding.rvDetail.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                updateScrollJumpVisibility()
+                val count = binding.rvDetail.adapter?.itemCount ?: 0
+                if (count >= 4) {
+                    detailScrollFabHider.onScrolled(dy)
+                } else {
+                    binding.boxDetailScrollJump.visibility = View.GONE
+                }
             }
         })
+        UxHelpers.attachAutoHideKeyboardOnScroll(binding.rvDetail) { currentFocus }
         detailAdapter.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
             override fun onChanged() = updateScrollJumpVisibility()
         })
         binding.btnDetailScrollTop.setOnClickListener {
+            UxHelpers.hapticTick(it)
             binding.rvDetail.scrollToPosition(0)
         }
         binding.btnDetailScrollBottom.setOnClickListener {
+            UxHelpers.hapticTick(it)
             val last = (binding.rvDetail.adapter?.itemCount ?: 0) - 1
             if (last >= 0) binding.rvDetail.scrollToPosition(last)
         }
 
+        UxHelpers.attachInlineClearButton(binding.etDetailSearch)
+        binding.etDetailSearch.setOnEditorActionListener { v, _, _ ->
+            UxHelpers.hideKeyboard(v)
+            true
+        }
         binding.etDetailSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 detailSearchQuery = s?.toString()?.trim().orEmpty()
+                if (detailSearchQuery.isNotEmpty()) incomingHighlightQuery = ""
                 searchDebounceJob?.cancel()
                 searchDebounceJob = lifecycleScope.launch {
                     delay(150L)
@@ -682,6 +714,13 @@ class ResourceDetailActivity : AppCompatActivity() {
     // ==================== VIRTUALIZED LIST BUILDER (OFF MAIN THREAD) ====================
 
     private suspend fun consumePendingNavigation(defaultTab: String, availableTabs: List<String>): Pair<String, String> {
+        if (preserveTabAfterReload.isNotEmpty()) {
+            val keepTab = if (preserveTabAfterReload in availableTabs) preserveTabAfterReload else defaultTab
+            preserveScrollAfterReload?.let { tabScrollPositions[keepTab] = it }
+            preserveTabAfterReload = ""
+            preserveScrollAfterReload = null
+            return keepTab to "__RESTORE_SCROLL__"
+        }
         var tTab = pendingTargetTab
         var tKey = pendingTargetKey
         val q = pendingSearchQuery
@@ -738,7 +777,10 @@ class ResourceDetailActivity : AppCompatActivity() {
 
     private fun rebuildCurrentList(restoreScroll: Boolean = false, targetKeyToLocate: String = "") {
         val q = detailSearchQuery.lowercase()
+        val hlQuery = detailSearchQuery.ifEmpty { incomingHighlightQuery }
         val tabAtCall = activeTabKey
+        val shouldRestoreAfterEdit = (targetKeyToLocate == "__RESTORE_SCROLL__")
+        val realTargetKey = if (shouldRestoreAfterEdit) "" else targetKeyToLocate
         lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) {
                 when (resType) {
@@ -749,16 +791,17 @@ class ResourceDetailActivity : AppCompatActivity() {
                 }
             }
             if (activeTabKey != tabAtCall) return@launch
-            val targetPos = findTargetPosition(items, targetKeyToLocate)
+            val targetPos = findTargetPosition(items, realTargetKey)
             detailAdapter.submitList(
                 items,
-                preExpandedPos = if (targetPos >= 0 && items[targetPos] is DetailItem.CollapsibleEntry) targetPos else null
+                preExpandedPos = if (targetPos >= 0 && items[targetPos] is DetailItem.CollapsibleEntry) targetPos else null,
+                highlightQuery = hlQuery
             )
             if (targetPos >= 0) {
                 binding.rvDetail.post {
                     (binding.rvDetail.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(targetPos, 48)
                 }
-            } else if (restoreScroll) {
+            } else if (restoreScroll || shouldRestoreAfterEdit) {
                 restoreTabScroll(tabAtCall)
             }
         }
@@ -1275,6 +1318,7 @@ class ResourceDetailActivity : AppCompatActivity() {
 
     private fun jumpToPresetPrompt(identifier: String) {
         val parsed = currentParsedPreset ?: return
+        UxHelpers.hapticConfirm(binding.rvDetail)
         saveCurrentTabScroll()
         val gid = parsed.promptGroupMap[identifier]
         if (gid != null) collapsedPresetGroups.remove(gid)
@@ -1455,13 +1499,15 @@ class ResourceDetailActivity : AppCompatActivity() {
     ) : RecyclerView.Adapter<DetailItemsAdapter.VH>() {
 
         private var items: List<DetailItem> = emptyList()
+        private var highlightQuery: String = ""
         private val expandedPositions = HashSet<Int>()
         private val translatedBodies = HashMap<Int, String>()
         private val showingTranslated = HashSet<Int>()
         private val translatingPos = HashSet<Int>()
 
-        fun submitList(list: List<DetailItem>, preExpandedPos: Int? = null) {
+        fun submitList(list: List<DetailItem>, preExpandedPos: Int? = null, highlightQuery: String = "") {
             items = list
+            this.highlightQuery = highlightQuery.trim()
             expandedPositions.clear()
             translatedBodies.clear()
             showingTranslated.clear()
@@ -1726,7 +1772,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                         else -> activeRaw
                     }
                     box.addView(TextView(ctx).apply {
-                        text = displayBody
+                        text = UxHelpers.highlightQuery(ctx, displayBody, highlightQuery)
                         setTextColor(col(if (editorial && !item.compact) R.color.text_primary else R.color.text_muted))
                         alpha = if (editorial && !item.compact) 0.86f else 1f
                         textSize = if (editorial && !item.compact) 14f else 12.5f
@@ -1808,7 +1854,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                             activeRaw.take(MAX_DETAIL_TEXT_CHARS) + "\n\n……（内容较长，仅预览前 20,000 字）"
                         } else activeRaw
                         box.addView(TextView(ctx).apply {
-                            text = displayBody
+                            text = UxHelpers.highlightQuery(ctx, displayBody, highlightQuery)
                             setTextColor(col(R.color.text_primary))
                             alpha = 0.9f
                             textSize = 13.5f
@@ -1949,7 +1995,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                         activeRaw
                     }
                     val tvBody = TextView(ctx).apply {
-                        text = displayBody
+                        text = UxHelpers.highlightQuery(ctx, displayBody, highlightQuery)
                         setTextColor(col(R.color.text_muted))
                         textSize = if (editorial) 13f else 12.5f
                         maxLines = if (isExpanded) Int.MAX_VALUE else 2
