@@ -13,6 +13,7 @@ import com.stvault.app.R
 import com.stvault.app.core.CloudBackupManager
 import com.stvault.app.core.CloudBackupWorker
 import com.stvault.app.databinding.ActivityCloudBackupBinding
+import com.stvault.app.service.CloudBackupService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -203,20 +204,9 @@ class CloudBackupActivity : AppCompatActivity() {
             return
         }
 
-        setBusyState(true, "准备增量存档...")
-        lifecycleScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                mgr.backupNow(trigger = "手动存档") { p ->
-                    runOnUiThread {
-                        if (busy) setBusyState(true, p.stage, p.current, p.total, p.detail)
-                    }
-                }
-            }
-            setBusyState(false)
-            refreshOverviewAndLogs()
-            loadLocalStatsAsync()
-            toast(res.message)
-        }
+        setBusyState(true, "正在启动后台 4 线程存档...", showCancel = true)
+        CloudBackupService.startBackup(this, trigger = "手动存档")
+        toast("已开始后台上传，可放心切回桌面或离开本页")
     }
 
     private fun openRestoreFlow() {
@@ -291,20 +281,9 @@ class CloudBackupActivity : AppCompatActivity() {
 
     private fun runRestore(commitSha: String, fullOverwrite: Boolean) {
         if (busy) return
-        setBusyState(true, "正在从云端恢复存档...")
-        lifecycleScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                mgr.restoreFromCommit(commitSha, fullOverwrite) { p ->
-                    runOnUiThread {
-                        if (busy) setBusyState(true, p.stage, p.current, p.total, p.detail)
-                    }
-                }
-            }
-            setBusyState(false)
-            refreshOverviewAndLogs()
-            loadLocalStatsAsync()
-            toast(res.message)
-        }
+        setBusyState(true, "正在启动后台 4 线程恢复...", showCancel = true)
+        CloudBackupService.startRestore(this, commitSha, fullOverwrite)
+        toast("已开始后台恢复，可放心切回桌面或离开本页")
     }
 
     private fun showTokenGuideSheet() {

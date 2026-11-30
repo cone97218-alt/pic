@@ -22,8 +22,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * GitHub Private Repository incremental cloud backup & restore engine.
@@ -434,27 +439,48 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 toUpload.add(manifestItem)
             }
 
-            // 5. Upload changed/new blobs only
-            var uploadedBytes = 0L
-            val uploadedShas = HashMap<String, String>()
-            for ((idx, item) in toUpload.withIndex()) {
-                if (cancelRequested.get()) {
-                    return failAndLog(trigger, "已手动取消（已传 $idx/${toUpload.size}）")
+            // 5. Upload changed/new blobs concurrently (4 workers)
+            val uploadedBytes = AtomicLong(0L)
+            val uploadedShas = ConcurrentHashMap<String, String>()
+            val doneCount = AtomicInteger(0)
+            val firstError = AtomicReference<String?>(null)
+            val pool = Executors.newFixedThreadPool(UPLOAD_CONCURRENCY)
+            try {
+                val futures = toUpload.map { item ->
+                    pool.submit {
+                        if (cancelRequested.get() || firstError.get() != null) return@submit
+                        val sha = uploadBlobWithRetry(cfg.token, owner, repo, item)
+                        if (sha == null) {
+                            firstError.compareAndSet(null, "上传文件失败：${item.repoPath}")
+                            return@submit
+                        }
+                        uploadedShas[item.repoPath] = sha
+                        uploadedBytes.addAndGet(item.size)
+                        val done = doneCount.incrementAndGet()
+                        val displayName = item.repoPath.substringAfterLast('/')
+                        emitProgress(
+                            trigger = trigger,
+                            stage = "[$trigger] 正在 4 线程增量上传...",
+                            current = done,
+                            total = toUpload.size,
+                            detail = "$displayName (${formatBytes(item.size)})",
+                            onProgress = onProgress
+                        )
+                    }
                 }
-                val displayName = item.repoPath.substringAfterLast('/')
-                emitProgress(
-                    trigger = trigger,
-                    stage = "[$trigger] 正在增量上传文件...",
-                    current = idx + 1,
-                    total = toUpload.size,
-                    detail = "$displayName (${formatBytes(item.size)})",
-                    onProgress = onProgress
-                )
-                val sha = uploadBlobWithRetry(cfg.token, owner, repo, item)
-                    ?: return failAndLog(trigger, "上传文件失败：${item.repoPath}")
-                uploadedShas[item.repoPath] = sha
-                uploadedBytes += item.size
+                for (f in futures) {
+                    try { f.get() } catch (_: Exception) {}
+                }
+            } finally {
+                pool.shutdownNow()
             }
+            if (cancelRequested.get()) {
+                return failAndLog(trigger, "已手动取消（已传 ${doneCount.get()}/${toUpload.size}）")
+            }
+            firstError.get()?.let { errMsg ->
+                return failAndLog(trigger, errMsg)
+            }
+            val uploadedBytesVal = uploadedBytes.get()
 
             // 6. Create new complete Git Tree (atomic snapshot; preserves unmanaged root files like README.md)
             emitProgress(trigger, "[$trigger] 正在生成云端存档快照...", onProgress = onProgress)
@@ -512,7 +538,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 return failAndLog(trigger, "更新远端分支失败（${refResp.code}）：${refResp.errorMessage}")
             }
 
-            val sizeText = formatBytes(uploadedBytes)
+            val sizeText = formatBytes(uploadedBytesVal)
             val summary = buildString {
                 append("存档完成：新增 $addedCount，更新 $updatedCount")
                 if (deletedCount > 0) append("，清理 $deletedCount")
@@ -528,7 +554,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 addedCount = addedCount,
                 updatedCount = updatedCount,
                 deletedCount = deletedCount,
-                uploadedBytes = uploadedBytes,
+                uploadedBytes = uploadedBytesVal,
                 skippedOversize = skippedOversize,
                 totalFiles = localItems.size
             )
@@ -651,34 +677,58 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 toDownload.add(path to blobSha)
             }
 
-            var downloadedBytes = 0L
-            var prefsJsonBytes: ByteArray? = null
-            for ((idx, pair) in toDownload.withIndex()) {
-                if (cancelRequested.get()) {
-                    return restoreFailAndLog("已手动取消恢复（已下载 $idx/${toDownload.size}）")
+            val downloadedBytes = AtomicLong(0L)
+            val prefsJsonBytesRef = AtomicReference<ByteArray?>(null)
+            val doneCount = AtomicInteger(0)
+            val firstError = AtomicReference<String?>(null)
+            val pool = Executors.newFixedThreadPool(UPLOAD_CONCURRENCY)
+            try {
+                val futures = toDownload.map { (path, blobSha) ->
+                    pool.submit {
+                        if (cancelRequested.get() || firstError.get() != null) return@submit
+                        if (path == PREFS_REPO_PATH) {
+                            val bytes = downloadBlobBytesWithRetry(cfg.token, owner, repo, blobSha)
+                            if (bytes == null) {
+                                firstError.compareAndSet(null, "下载配置文件失败")
+                                return@submit
+                            }
+                            prefsJsonBytesRef.set(bytes)
+                            downloadedBytes.addAndGet(bytes.size.toLong())
+                        } else {
+                            val dst = mapRepoPathToLocalFile(path, vaultDir) ?: return@submit
+                            val n = downloadBlobToFileWithRetry(cfg.token, owner, repo, blobSha, dst)
+                            if (n < 0L) {
+                                firstError.compareAndSet(null, "下载文件失败：$path")
+                                return@submit
+                            }
+                            downloadedBytes.addAndGet(n)
+                        }
+                        val done = doneCount.incrementAndGet()
+                        val displayName = path.substringAfterLast('/')
+                        emitProgress(
+                            trigger = "云端恢复",
+                            stage = "[云端恢复] 正在 4 线程下载文件...",
+                            current = done,
+                            total = toDownload.size,
+                            detail = displayName,
+                            onProgress = onProgress
+                        )
+                    }
                 }
-                val (path, blobSha) = pair
-                val displayName = path.substringAfterLast('/')
-                emitProgress(
-                    trigger = "云端恢复",
-                    stage = "[云端恢复] 正在下载文件...",
-                    current = idx + 1,
-                    total = toDownload.size,
-                    detail = displayName,
-                    onProgress = onProgress
-                )
-                if (path == PREFS_REPO_PATH) {
-                    val bytes = downloadBlobBytesWithRetry(cfg.token, owner, repo, blobSha)
-                        ?: return restoreFailAndLog("下载配置文件失败")
-                    prefsJsonBytes = bytes
-                    downloadedBytes += bytes.size
-                } else {
-                    val dst = mapRepoPathToLocalFile(path, vaultDir) ?: continue
-                    val n = downloadBlobToFileWithRetry(cfg.token, owner, repo, blobSha, dst)
-                    if (n < 0L) return restoreFailAndLog("下载文件失败：$path")
-                    downloadedBytes += n
+                for (f in futures) {
+                    try { f.get() } catch (_: Exception) {}
                 }
+            } finally {
+                pool.shutdownNow()
             }
+            if (cancelRequested.get()) {
+                return restoreFailAndLog("已手动取消恢复（已下载 ${doneCount.get()}/${toDownload.size}）")
+            }
+            firstError.get()?.let { errMsg ->
+                return restoreFailAndLog(errMsg)
+            }
+            val downloadedBytesVal = downloadedBytes.get()
+            val prefsJsonBytes = prefsJsonBytesRef.get()
 
             // Optional full overwrite: remove local vault files absent from this snapshot
             var deletedLocal = 0
@@ -708,7 +758,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             reloadAllRepositories()
 
             val summary = buildString {
-                append("恢复完成：下载 ${toDownload.size} 个文件（${formatBytes(downloadedBytes)}），跳过相同 $skippedSame 个")
+                append("恢复完成：下载 ${toDownload.size} 个文件（${formatBytes(downloadedBytesVal)}），跳过相同 $skippedSame 个")
                 if (deletedLocal > 0) append("，清理 $deletedLocal 个")
             }
             appendSyncLog("云端恢复", true, summary)
@@ -718,7 +768,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 downloadedCount = toDownload.size,
                 skippedSameCount = skippedSame,
                 deletedLocalCount = deletedLocal,
-                downloadedBytes = downloadedBytes
+                downloadedBytes = downloadedBytesVal
             )
         } catch (e: Exception) {
             return restoreFailAndLog("恢复异常：${e.message ?: e.javaClass.simpleName}")
@@ -973,8 +1023,9 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             .put("encoding", "base64")
             .toString()
 
-        var delayMs = 600L
-        repeat(3) { attempt ->
+        var delayMs = 800L
+        repeat(4) { attempt ->
+            if (cancelRequested.get()) return null
             val resp = ghRequest("POST", "/repos/$owner/$repo/git/blobs", token, body)
             if (resp.ok) {
                 return try {
@@ -983,7 +1034,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                     null
                 }
             }
-            if (attempt < 2 && (resp.code == 0 || resp.code >= 500 || resp.code == 429)) {
+            // Retry on transient network errors, 5xx, or GitHub secondary rate-limit (403/429)
+            if (attempt < 3 && (resp.code == 0 || resp.code >= 500 || resp.code == 429 || resp.code == 403)) {
                 try { Thread.sleep(delayMs) } catch (_: InterruptedException) {}
                 delayMs *= 2
             } else {
@@ -1186,6 +1238,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         private const val PREFS_REPO_PATH = "meta/prefs_backup.json"
         private const val MANIFEST_REPO_PATH = "meta/backup_manifest.json"
         private const val MAX_GITHUB_BLOB_BYTES = 95L * 1024L * 1024L
+        private const val UPLOAD_CONCURRENCY = 4
 
         const val DEFAULT_REPO_NAME = "st-vault-backup"
         const val INTERVAL_OFF = 0
