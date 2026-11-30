@@ -19,6 +19,10 @@ class CategoryManager private constructor(context: Context) {
         load()
     }
 
+    fun reloadFromDisk() {
+        load()
+    }
+
     private fun load() {
         synchronized(lock) {
             scopeMap.clear()

@@ -107,6 +107,25 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         synchronized(lock) { refreshCountsLocked() }
     }
 
+    fun reloadFromDisk() {
+        synchronized(lock) {
+            charactersMap.clear()
+            worldBooksMap.clear()
+            presetsMap.clear()
+            componentsMap.clear()
+            charactersDir.mkdirs()
+            charThumbsDir.mkdirs()
+            worldBooksDir.mkdirs()
+            presetsDir.mkdirs()
+            componentsDir.mkdirs()
+            loadCharactersLocked()
+            loadWorldBooksLocked()
+            loadPresetsLocked()
+            loadComponentsLocked()
+            refreshCountsLocked()
+        }
+    }
+
     // ==================== CHARACTERS MODULE ====================
 
     private fun loadCharactersLocked() {

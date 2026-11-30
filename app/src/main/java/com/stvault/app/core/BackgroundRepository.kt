@@ -40,6 +40,11 @@ class BackgroundRepository private constructor(private val appContext: Context) 
         loadLocked()
     }
 
+    fun reloadFromDisk() {
+        rootDir.mkdirs()
+        loadLocked()
+    }
+
     private fun loadLocked() {
         synchronized(lock) {
             bgMap.clear()

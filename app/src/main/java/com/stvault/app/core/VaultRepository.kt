@@ -57,6 +57,17 @@ class VaultRepository private constructor(private val appContext: Context) {
 
     fun getVaultRootDir(): File = vaultDir
 
+    fun reloadFromDisk() {
+        synchronized(lock) {
+            urlsMap.clear()
+            sourcesMap.clear()
+            imagesDir.mkdirs()
+            fontsDir.mkdirs()
+            themesRootDir.mkdirs()
+        }
+        loadIndex()
+    }
+
     private fun migrateLegacyThemeSubdirs() {
         val legacySubdirs = listOf("ui", "regex", "cards", "other")
         for (sub in legacySubdirs) {

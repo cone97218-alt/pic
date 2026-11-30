@@ -110,6 +110,11 @@
             android:exported="false" />
 
         <activity
+            android:name=".ui.CloudBackupActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".ui.ComponentPreviewActivity"
             android:exported="false" />
 

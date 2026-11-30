@@ -84,6 +84,13 @@ class DiscordWatchRepository private constructor(private val appContext: Context
     private val channels = mutableListOf<WatchedChannel>()
     private val feed = mutableListOf<FeedPost>()
 
+    fun reloadFromDisk() = synchronized(lock) {
+        loaded = false
+        channels.clear()
+        feed.clear()
+        ensureLoadedLocked()
+    }
+
     fun getUserToken(): String = tokenPrefs.getString("dc_user_token", "").orEmpty().trim()
 
     fun hasUserToken(): Boolean = getUserToken().isNotEmpty()

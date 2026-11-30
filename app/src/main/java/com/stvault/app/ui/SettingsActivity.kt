@@ -11,6 +11,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import com.stvault.app.R
 import com.stvault.app.core.CategoryManager
+import com.stvault.app.core.CloudBackupManager
 import com.stvault.app.core.VaultRepository
 import com.stvault.app.databinding.ActivitySettingsBinding
 
@@ -27,6 +28,8 @@ class SettingsActivity : AppCompatActivity() {
 
         catManager = CategoryManager.getInstance(this)
         binding.btnCloseSettings.setOnClickListener { finish() }
+        binding.cardCloudBackup.setOnClickListener { CloudBackupActivity.open(this) }
+        refreshCloudBackupSummary()
 
         // 1. Detail UI Style
         val style = prefs.getString("detail_ui_style", "editorial") ?: "editorial"
@@ -154,6 +157,28 @@ class SettingsActivity : AppCompatActivity() {
             }
             prefs.edit().putInt("night_mode", mode).apply()
             AppCompatDelegate.setDefaultNightMode(mode)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshCloudBackupSummary()
+    }
+
+    private fun refreshCloudBackupSummary() {
+        val mgr = CloudBackupManager.getInstance(this)
+        val cfg = mgr.getConfig()
+        binding.tvCloudBackupStatus.text = if (!cfg.isConfigured) {
+            "未配置 · 支持全量增量备份与定时自动上传"
+        } else {
+            val autoText = when (cfg.autoIntervalHours) {
+                CloudBackupManager.INTERVAL_6H -> "每 6 小时自动"
+                CloudBackupManager.INTERVAL_12H -> "每 12 小时自动"
+                CloudBackupManager.INTERVAL_24H -> "每天自动"
+                else -> "仅手动"
+            }
+            val repoLabel = cfg.fullRepo.ifBlank { cfg.repo }
+            "已连接 $repoLabel · $autoText"
         }
     }
 
