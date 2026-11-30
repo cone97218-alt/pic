@@ -685,9 +685,9 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 val snippet = resp.body?.string()?.take(4096).orEmpty()
                 if (snippet.isBlank()) return ""
                 val patterns = listOf(
-                    Regex(""""theme_name"\s*:\s*"([^"\\]{1,80})""""),
-                    Regex(""""scriptName"\s*:\s*"([^"\\]{1,80})""""),
-                    Regex(""""name"\s*:\s*"([^"\\]{1,80})"""")
+                    Regex("\"theme_name\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
+                    Regex("\"scriptName\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
+                    Regex("\"name\"\\s*:\\s*\"([^\"\\\\]{1,80})\"")
                 )
                 for (rx in patterns) {
                     val m = rx.find(snippet)
