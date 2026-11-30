@@ -89,43 +89,55 @@ class DiscordBrowserActivity : AppCompatActivity() {
     private data class HoardStatusLookup(
         val hoardedUrls: Set<String>,
         val hoardedRealNames: Set<String>,
+        val hoardedFileNames: Set<String>,
         val bridge: com.stvault.app.core.TavernBridgeManager
     ) {
+        fun matchesFilenameCandidate(att: PageAttachment): Boolean {
+            val fn = att.fileName.trim()
+            val fnLow = fn.lowercase()
+            val stem = fn.substringBeforeLast('.').trim()
+            val stemLow = stem.lowercase()
+            if (fnLow.isNotEmpty() && (fnLow in hoardedFileNames || fnLow in hoardedRealNames)) return true
+            if (stemLow.isNotEmpty() && (stemLow in hoardedFileNames || stemLow in hoardedRealNames)) return true
+            return bridge.isThemeInstalled(stem, fn) ||
+                bridge.isCharacterInstalled(stem, fn) ||
+                bridge.isWorldBookInstalled(stem, fn) ||
+                bridge.isPresetInstalled(stem, fn)
+        }
+
         fun isHoarded(att: PageAttachment): Boolean {
             // 1. Exact Discord attachment CDN path (channelId/attachmentId/fileName): 100% collision-free
             val urlKey = normalizeCdnPathKey(att.url)
             if (urlKey.isNotEmpty() && urlKey in hoardedUrls) return true
 
-            // 2. Real internal name probed from JSON content (when available & non-generic)
+            // 2. When real internal name was probed from the file, trust it exclusively (prevents filename collisions)
             val realLow = att.internalName.trim().lowercase()
-            if (realLow.isNotEmpty() && !isGenericFileName(realLow)) {
-                if (realLow in hoardedRealNames) return true
+            if (realLow.isNotEmpty()) {
+                return realLow in hoardedRealNames
             }
 
-            // 3. Only match by filename when filename itself is distinctive (never match generic/short names!)
+            // 3. Default filename/stem check (no arbitrary blacklist blocking)
             val fnLow = att.fileName.trim().lowercase()
-            val stem = fnLow.substringBeforeLast('.')
-            if (isGenericFileName(fnLow)) return false
-            if (fnLow.isNotEmpty() && fnLow in hoardedRealNames) return true
-            if (stem.isNotEmpty() && stem in hoardedRealNames) return true
+            if (fnLow.isNotEmpty() && (fnLow in hoardedFileNames || fnLow in hoardedRealNames)) return true
+            val stem = fnLow.substringBeforeLast('.').trim()
+            if (stem.isNotEmpty() && (stem in hoardedFileNames || stem in hoardedRealNames)) return true
             return false
         }
 
         fun isInstalled(att: PageAttachment): Boolean {
-            // 1. Prefer real internal name inside the file when probed
+            // 1. When real internal name was probed from the file, trust it exclusively
             val real = att.internalName.trim()
-            if (real.isNotEmpty() && !isGenericFileName(real)) {
+            if (real.isNotEmpty()) {
                 val realJson = "$real.json"
-                if (bridge.isThemeInstalled(real, realJson) ||
-                    bridge.isCharacterInstalled(real, realJson) ||
+                val realPng = "$real.png"
+                return bridge.isThemeInstalled(real, realJson) ||
+                    bridge.isCharacterInstalled(real, realPng) ||
                     bridge.isWorldBookInstalled(real, realJson) ||
                     bridge.isPresetInstalled(real, realJson)
-                ) return true
             }
-            // 2. Fall back to filename ONLY if it is distinctive (not generic like preset.json / 1.png)
+            // 2. Default filename/stem check
             val fn = att.fileName.trim()
-            if (isGenericFileName(fn)) return false
-            val stem = fn.substringBeforeLast('.')
+            val stem = fn.substringBeforeLast('.').trim()
             return bridge.isThemeInstalled(stem, fn) ||
                 bridge.isCharacterInstalled(stem, fn) ||
                 bridge.isWorldBookInstalled(stem, fn) ||
@@ -607,45 +619,54 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 return@multiSelect
             }
             val mergedText = chosen.joinToString("\n\n---\n\n") { it.text }
-            val refAuthor = payload.opName.ifBlank { chosen.first().author }
-            showHoardTextDialog(mergedText, refAuthor, payload.opUid)
+            // For hoarded text messages, record the message sender first (fallback to OP only if sender unknown)
+            val refAuthor = chosen.first().author.ifBlank { payload.opName }
+            val refUid = if (chosen.first().author.isNotBlank() && !chosen.first().isOp) "" else payload.opUid
+            showHoardTextDialog(mergedText, refAuthor, refUid)
         }
     }
 
     private fun buildHoardLookup(): HoardStatusLookup {
         val prefs = getSharedPreferences("st_inbox_prefs", Context.MODE_PRIVATE)
         val urlSet = HashSet(prefs.getStringSet("dc_hoarded_url_keys", emptySet()) ?: emptySet())
-        val nameSet = HashSet<String>()
-        fun addIfDistinctive(raw: String) {
+        val realNameSet = HashSet<String>()
+        val fileNameSet = HashSet<String>()
+        fun addReal(raw: String) {
             val low = raw.trim().lowercase()
-            if (low.isNotEmpty() && !isGenericFileName(low)) {
-                nameSet.add(low)
+            if (low.isNotEmpty()) realNameSet.add(low)
+        }
+        fun addFile(raw: String) {
+            val low = raw.trim().lowercase()
+            if (low.isNotEmpty()) {
+                fileNameSet.add(low)
+                val stem = low.substringBeforeLast('.').trim()
+                if (stem.isNotEmpty()) fileNameSet.add(stem)
             }
         }
         val vaultRepo = com.stvault.app.core.VaultRepository.getInstance(this)
         val libRepo = com.stvault.app.core.ResourceLibraryRepository.getInstance(this)
         for (s in vaultRepo.getAllSources()) {
-            addIfDistinctive(s.name)
-            addIfDistinctive(s.fileName)
+            addReal(s.name)
+            addFile(s.fileName)
         }
         for (c in libRepo.getAllCharacters()) {
-            addIfDistinctive(c.name)
-            addIfDistinctive(c.fileName)
+            addReal(c.name)
+            addFile(c.fileName)
         }
         for (w in libRepo.getAllWorldBooks()) {
-            addIfDistinctive(w.name)
-            addIfDistinctive(w.fileName)
+            addReal(w.name)
+            addFile(w.fileName)
         }
         for (p in libRepo.getAllPresets()) {
-            addIfDistinctive(p.name)
-            addIfDistinctive(p.fileName)
+            addReal(p.name)
+            addFile(p.fileName)
         }
         for (comp in libRepo.getAllComponents()) {
-            addIfDistinctive(comp.name)
-            addIfDistinctive(comp.fileName)
+            addReal(comp.name)
+            addFile(comp.fileName)
         }
         val bridge = com.stvault.app.core.TavernBridgeManager.getInstance(this)
-        return HoardStatusLookup(urlSet, nameSet, bridge)
+        return HoardStatusLookup(urlSet, realNameSet, fileNameSet, bridge)
     }
 
     private fun rememberHoardedUrl(url: String) {
@@ -664,37 +685,63 @@ class DiscordBrowserActivity : AppCompatActivity() {
     }
 
     /**
-     * Lightweight Range GET (first 4 KB) to peek the real internal "name" / "theme_name" / "scriptName"
-     * inside generic-named JSON attachments (e.g. theme.json, preset.json, 1.json) so hoard/install
-     * status is checked against the actual resource name instead of colliding filenames.
+     * On filename collision only: peeks the real internal name inside a JSON (first 8 KB)
+     * or PNG character card (tEXt chara/ccv3 chunk, <= 3 MB) to verify whether it is truly
+     * the same resource or a different work sharing the same filename.
      */
-    private fun probeJsonInternalName(url: String): String {
+    private fun probeAttachmentInternalName(att: PageAttachment): String {
+        val fnLow = att.fileName.trim().lowercase()
+        val isJson = fnLow.endsWith(".json")
+        val isPng = fnLow.endsWith(".png")
+        if (!isJson && !isPng) return ""
         return try {
             val client = OkHttpClient.Builder()
-                .connectTimeout(2500, TimeUnit.MILLISECONDS)
-                .readTimeout(2500, TimeUnit.MILLISECONDS)
+                .connectTimeout(2800, TimeUnit.MILLISECONDS)
+                .readTimeout(3500, TimeUnit.MILLISECONDS)
                 .build()
-            val req = Request.Builder()
-                .url(url)
-                .get()
-                .header("Range", "bytes=0-4095")
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return ""
-                val snippet = resp.body?.string()?.take(4096).orEmpty()
-                if (snippet.isBlank()) return ""
-                val patterns = listOf(
-                    Regex("\"theme_name\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
-                    Regex("\"scriptName\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
-                    Regex("\"name\"\\s*:\\s*\"([^\"\\\\]{1,80})\"")
-                )
-                for (rx in patterns) {
-                    val m = rx.find(snippet)
-                    val v = m?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                    if (v.isNotEmpty() && !isGenericFileName(v)) return v
+            if (isJson) {
+                val req = Request.Builder()
+                    .url(att.url)
+                    .get()
+                    .header("Range", "bytes=0-8191")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return ""
+                    val snippet = resp.body?.string()?.take(8192).orEmpty()
+                    if (snippet.isBlank()) return ""
+                    val patterns = listOf(
+                        Regex("\"theme_name\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
+                        Regex("\"scriptName\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
+                        Regex("\"name\"\\s*:\\s*\"([^\"\\\\]{1,80})\"")
+                    )
+                    for (rx in patterns) {
+                        val m = rx.find(snippet)
+                        val v = m?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                        if (v.isNotEmpty()) return v
+                    }
+                    ""
                 }
-                ""
+            } else {
+                // PNG character card collision verification (cap at 3 MB to stay fast & light)
+                val req = Request.Builder()
+                    .url(att.url)
+                    .get()
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return ""
+                    val len = resp.body?.contentLength() ?: -1L
+                    if (len > 3_500_000L) return ""
+                    val bytes = resp.body?.bytes() ?: return ""
+                    if (bytes.size > 3_500_000) return ""
+                    val cardJson = com.stvault.app.core.CharacterCardParser.extractJsonFromPng(bytes) ?: return ""
+                    val root = JSONObject(cardJson)
+                    val dataObj = root.optJSONObject("data")
+                    val realName = dataObj?.optString("name")?.trim().orEmpty()
+                        .ifEmpty { root.optString("name").trim() }
+                    realName
+                }
             }
         } catch (_: Exception) {
             ""
@@ -705,17 +752,17 @@ class DiscordBrowserActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val (enrichedPayload, lookup) = withContext(Dispatchers.IO) {
                 val lk = buildHoardLookup()
-                // Peek real internal name only for generic-named JSON attachments not already matched by URL
+                // Only probe real internal name when an attachment collides with an existing filename
+                // (and is not already confirmed by exact Discord attachment URL)
                 var probed = 0
                 val updatedAtts = payload.attachments.map { att ->
                     val urlKey = normalizeCdnPathKey(att.url)
-                    val needsProbe = probed < 8 &&
-                        att.fileName.endsWith(".json", ignoreCase = true) &&
-                        isGenericFileName(att.fileName) &&
-                        (urlKey.isEmpty() || urlKey !in lk.hoardedUrls)
-                    if (needsProbe) {
+                    val alreadyByUrl = urlKey.isNotEmpty() && urlKey in lk.hoardedUrls
+                    val fnLow = att.fileName.trim().lowercase()
+                    val canProbe = fnLow.endsWith(".json") || fnLow.endsWith(".png")
+                    if (!alreadyByUrl && canProbe && probed < 10 && lk.matchesFilenameCandidate(att)) {
                         probed++
-                        val realName = probeJsonInternalName(att.url)
+                        val realName = probeAttachmentInternalName(att)
                         if (realName.isNotEmpty()) att.copy(internalName = realName) else att
                     } else {
                         att
@@ -1848,39 +1895,6 @@ class DiscordBrowserActivity : AppCompatActivity() {
             val clean = rawUrl.trim().substringBefore('?').substringBefore('#').lowercase()
             val idx = clean.indexOf("/attachments/")
             return if (idx >= 0) clean.substring(idx) else clean
-        }
-
-        private val GENERIC_NAME_SET = setOf(
-            "theme", "themes", "preset", "presets", "world", "worldbook", "worldinfo", "lorebook",
-            "character", "char", "card", "regex", "script", "scripts", "helper", "qr", "quickreply",
-            "image", "img", "photo", "pic", "picture", "avatar", "cover", "bg", "background",
-            "default", "new", "test", "demo", "untitled", "unnamed", "copy", "export", "download",
-            "file", "data", "config", "settings", "backup", "json", "png", "txt", "zip",
-            "screenshot", "wx_camera", "mmexport", "unknown", "attachment", "message",
-            "美化", "预设", "世界书", "角色卡", "角色", "正则", "脚本", "助手", "快速回复",
-            "背景", "背景图", "封面", "头像", "开场白", "文档", "未命名", "新建", "测试",
-            "副本", "导出", "文件", "图片", "图", "压缩包", "默认", "备份"
-        )
-
-        /**
-         * Returns true when a filename/stem is too generic or too short (e.g. theme.json, preset.json,
-         * 1.png, image0.png, 未命名.json) to safely treat as a unique resource identity across different authors.
-         */
-        private fun isGenericFileName(rawName: String): Boolean {
-            val trimmed = rawName.trim().lowercase()
-            if (trimmed.isEmpty()) return true
-            val stem = trimmed.substringBeforeLast('.').trim()
-            if (stem.length < 4) return true
-            if (Regex("""^\d+$""").matches(stem)) return true
-            // Strip common numeric/copy suffixes: image0, preset_1, theme (2), IMG_20260101, Screenshot_123
-            val base = stem
-                .replace(Regex("""[\s_\-()（）]*\d+$"""), "")
-                .replace(Regex("""[\s_\-]*(copy|副本|v\d+|final|new|edit|fixed|bak)$"""), "")
-                .trim()
-            if (base.isEmpty() || base.length < 2) return true
-            if (stem in GENERIC_NAME_SET || base in GENERIC_NAME_SET) return true
-            if (stem.startsWith("img_") || stem.startsWith("screenshot") || stem.startsWith("wx_camera") || stem.startsWith("mmexport")) return true
-            return false
         }
         /**
          * Injects a lightweight mobile-adaptation CSS layer into Discord Web:
