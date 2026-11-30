@@ -1369,7 +1369,7 @@ class DiscordBrowserActivity : AppCompatActivity() {
         lifecycleScope.launch {
             cachedHoardedNormalizedNames = withContext(Dispatchers.IO) {
                 val lookup = buildHoardLookup()
-                lookup.hoardedNames.mapNotNull { n ->
+                lookup.hoardedRealNames.mapNotNull { n ->
                     val norm = DiscordWatchRepository.normalizePostTitle(n.substringBeforeLast('.'))
                     if (norm.length >= 3) norm else null
                 }.toHashSet()
