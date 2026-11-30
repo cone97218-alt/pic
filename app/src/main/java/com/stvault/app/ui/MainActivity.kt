@@ -878,7 +878,15 @@ class MainActivity : AppCompatActivity() {
                         )
                     },
                     SheetAction(
-                        label = "QQ 囤囤",
+                        label = "电脑传文件（局域网）",
+                        subtitle = "PC QQ 群文件批量下载后，浏览器拖入即自动入库",
+                        checked = lastSource == "lan"
+                    ) {
+                        hoardPrefs.edit().putString("last_hoard_source", "lan").apply()
+                        startActivity(Intent(this, LanUploadActivity::class.java))
+                    },
+                    SheetAction(
+                        label = "QQ 囤囤（OneBot）",
                         subtitle = qqSub,
                         checked = lastSource == "qq"
                     ) {
