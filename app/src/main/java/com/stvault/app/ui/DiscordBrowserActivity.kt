@@ -64,7 +64,8 @@ class DiscordBrowserActivity : AppCompatActivity() {
         val url: String,
         val fileName: String,
         val author: String,
-        val authorUid: String = ""
+        val authorUid: String = "",
+        val internalName: String = ""
     )
 
     private data class PageMessage(
@@ -84,21 +85,43 @@ class DiscordBrowserActivity : AppCompatActivity() {
 
     private data class HoardStatusLookup(
         val hoardedUrls: Set<String>,
-        val hoardedNames: Set<String>,
+        val hoardedRealNames: Set<String>,
         val bridge: com.stvault.app.core.TavernBridgeManager
     ) {
         fun isHoarded(att: PageAttachment): Boolean {
+            // 1. Exact Discord attachment CDN path (channelId/attachmentId/fileName): 100% collision-free
             val urlKey = normalizeCdnPathKey(att.url)
             if (urlKey.isNotEmpty() && urlKey in hoardedUrls) return true
+
+            // 2. Real internal name probed from JSON content (when available & non-generic)
+            val realLow = att.internalName.trim().lowercase()
+            if (realLow.isNotEmpty() && !isGenericFileName(realLow)) {
+                if (realLow in hoardedRealNames) return true
+            }
+
+            // 3. Only match by filename when filename itself is distinctive (never match generic/short names!)
             val fnLow = att.fileName.trim().lowercase()
-            if (fnLow.isNotEmpty() && fnLow in hoardedNames) return true
             val stem = fnLow.substringBeforeLast('.')
-            if (stem.length >= 2 && stem in hoardedNames) return true
+            if (isGenericFileName(fnLow)) return false
+            if (fnLow.isNotEmpty() && fnLow in hoardedRealNames) return true
+            if (stem.isNotEmpty() && stem in hoardedRealNames) return true
             return false
         }
 
         fun isInstalled(att: PageAttachment): Boolean {
+            // 1. Prefer real internal name inside the file when probed
+            val real = att.internalName.trim()
+            if (real.isNotEmpty() && !isGenericFileName(real)) {
+                val realJson = "$real.json"
+                if (bridge.isThemeInstalled(real, realJson) ||
+                    bridge.isCharacterInstalled(real, realJson) ||
+                    bridge.isWorldBookInstalled(real, realJson) ||
+                    bridge.isPresetInstalled(real, realJson)
+                ) return true
+            }
+            // 2. Fall back to filename ONLY if it is distinctive (not generic like preset.json / 1.png)
             val fn = att.fileName.trim()
+            if (isGenericFileName(fn)) return false
             val stem = fn.substringBeforeLast('.')
             return bridge.isThemeInstalled(stem, fn) ||
                 bridge.isCharacterInstalled(stem, fn) ||
@@ -413,43 +436,68 @@ class DiscordBrowserActivity : AppCompatActivity() {
         binding.webDiscord.settings.textZoom = pct
     }
 
+    private fun enrichPayloadWithTokenOp(payload: ScanPayload, pageUrl: String): ScanPayload {
+        if (!watchRepo.hasUserToken()) return payload
+        val m = Regex("""/channels/(\d{15,22})/(\d{15,22})""").find(pageUrl) ?: return payload
+        val guildId = m.groupValues[1]
+        val threadId = m.groupValues[2]
+        val resolved = watchRepo.fetchThreadOpViaToken(guildId, threadId) ?: return payload
+        val (opName, opUid) = resolved
+        if (opName.isBlank()) return payload
+        val updatedMsgs = payload.messages.map { msg ->
+            val match = msg.author.isNotBlank() && msg.author.equals(opName, ignoreCase = true)
+            if (match != msg.isOp) msg.copy(isOp = match) else msg
+        }
+        return payload.copy(
+            opName = opName,
+            opUid = opUid.ifBlank { payload.opUid },
+            messages = updatedMsgs
+        )
+    }
+
     private fun scanVisibleAttachments() {
+        val currentUrl = binding.webDiscord.url.orEmpty()
         binding.webDiscord.evaluateJavascript(DOM_SCAN_JS) { rawResult ->
-            val payload = parseScanResult(rawResult)
-            val hasText = payload.selectedText.isNotBlank()
-            val hasAtts = payload.attachments.isNotEmpty()
-            val hasMsgs = payload.messages.isNotEmpty()
+            val rawPayload = parseScanResult(rawResult)
+            val hasText = rawPayload.selectedText.isNotBlank()
+            val hasAtts = rawPayload.attachments.isNotEmpty()
+            val hasMsgs = rawPayload.messages.isNotEmpty()
             if (!hasText && !hasAtts && !hasMsgs) {
                 toast("当前屏幕未发现可囤的附件或文字")
                 return@evaluateJavascript
             }
-            if (hasText && !hasAtts) {
-                showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
-                return@evaluateJavascript
-            }
-            if (!hasAtts && hasMsgs) {
-                showHoardMessagePicker(payload)
-                return@evaluateJavascript
-            }
-            if (hasText && hasAtts) {
-                VaultSheets.actionList(
-                    ctx = this,
-                    title = "选择要囤入的内容",
-                    actions = listOf(
-                        SheetAction("囤入选中文字", payload.selectedText.take(44).replace('\n', ' ')) {
-                            showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
-                        },
-                        SheetAction("囤入页面附件 (${payload.attachments.size})", "选择要导入的文件与文档") {
-                            openHoardPickerAsync(payload)
-                        },
-                        SheetAction("囤入楼层文字 (${payload.messages.size})", "按消息楼层勾选长文本，无需拖动选字") {
-                            showHoardMessagePicker(payload)
-                        }
+            lifecycleScope.launch {
+                val payload = withContext(Dispatchers.IO) {
+                    enrichPayloadWithTokenOp(rawPayload, currentUrl)
+                }
+                if (hasText && !hasAtts) {
+                    showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
+                    return@launch
+                }
+                if (!hasAtts && hasMsgs) {
+                    showHoardMessagePicker(payload)
+                    return@launch
+                }
+                if (hasText && hasAtts) {
+                    VaultSheets.actionList(
+                        ctx = this@DiscordBrowserActivity,
+                        title = "选择要囤入的内容",
+                        actions = listOf(
+                            SheetAction("囤入选中文字", payload.selectedText.take(44).replace('\n', ' ')) {
+                                showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
+                            },
+                            SheetAction("囤入页面附件 (${payload.attachments.size})", "选择要导入的文件与文档") {
+                                openHoardPickerAsync(payload)
+                            },
+                            SheetAction("囤入楼层文字 (${payload.messages.size})", "按消息楼层勾选长文本，无需拖动选字") {
+                                showHoardMessagePicker(payload)
+                            }
+                        )
                     )
-                )
-                return@evaluateJavascript
+                    return@launch
+                }
+                openHoardPickerAsync(payload)
             }
-            openHoardPickerAsync(payload)
         }
     }
 
@@ -565,27 +613,33 @@ class DiscordBrowserActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("st_inbox_prefs", Context.MODE_PRIVATE)
         val urlSet = HashSet(prefs.getStringSet("dc_hoarded_url_keys", emptySet()) ?: emptySet())
         val nameSet = HashSet<String>()
+        fun addIfDistinctive(raw: String) {
+            val low = raw.trim().lowercase()
+            if (low.isNotEmpty() && !isGenericFileName(low)) {
+                nameSet.add(low)
+            }
+        }
         val vaultRepo = com.stvault.app.core.VaultRepository.getInstance(this)
         val libRepo = com.stvault.app.core.ResourceLibraryRepository.getInstance(this)
         for (s in vaultRepo.getAllSources()) {
-            nameSet.add(s.fileName.trim().lowercase())
-            nameSet.add(s.name.trim().lowercase())
+            addIfDistinctive(s.name)
+            addIfDistinctive(s.fileName)
         }
         for (c in libRepo.getAllCharacters()) {
-            nameSet.add(c.fileName.trim().lowercase())
-            nameSet.add(c.name.trim().lowercase())
+            addIfDistinctive(c.name)
+            addIfDistinctive(c.fileName)
         }
         for (w in libRepo.getAllWorldBooks()) {
-            nameSet.add(w.fileName.trim().lowercase())
-            nameSet.add(w.name.trim().lowercase())
+            addIfDistinctive(w.name)
+            addIfDistinctive(w.fileName)
         }
         for (p in libRepo.getAllPresets()) {
-            nameSet.add(p.fileName.trim().lowercase())
-            nameSet.add(p.name.trim().lowercase())
+            addIfDistinctive(p.name)
+            addIfDistinctive(p.fileName)
         }
         for (comp in libRepo.getAllComponents()) {
-            nameSet.add(comp.fileName.trim().lowercase())
-            nameSet.add(comp.name.trim().lowercase())
+            addIfDistinctive(comp.name)
+            addIfDistinctive(comp.fileName)
         }
         val bridge = com.stvault.app.core.TavernBridgeManager.getInstance(this)
         return HoardStatusLookup(urlSet, nameSet, bridge)
@@ -606,10 +660,67 @@ class DiscordBrowserActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Lightweight Range GET (first 4 KB) to peek the real internal "name" / "theme_name" / "scriptName"
+     * inside generic-named JSON attachments (e.g. theme.json, preset.json, 1.json) so hoard/install
+     * status is checked against the actual resource name instead of colliding filenames.
+     */
+    private fun probeJsonInternalName(url: String): String {
+        return try {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                .readTimeout(2500, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .get()
+                .header("Range", "bytes=0-4095")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return ""
+                val snippet = resp.body?.string()?.take(4096).orEmpty()
+                if (snippet.isBlank()) return ""
+                val patterns = listOf(
+                    Regex(""""theme_name"\s*:\s*"([^"\\]{1,80})""""),
+                    Regex(""""scriptName"\s*:\s*"([^"\\]{1,80})""""),
+                    Regex(""""name"\s*:\s*"([^"\\]{1,80})"""")
+                )
+                for (rx in patterns) {
+                    val m = rx.find(snippet)
+                    val v = m?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    if (v.isNotEmpty() && !isGenericFileName(v)) return v
+                }
+                ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun openHoardPickerAsync(payload: ScanPayload) {
         lifecycleScope.launch {
-            val lookup = withContext(Dispatchers.IO) { buildHoardLookup() }
-            showHoardPicker(payload, lookup)
+            val (enrichedPayload, lookup) = withContext(Dispatchers.IO) {
+                val lk = buildHoardLookup()
+                // Peek real internal name only for generic-named JSON attachments not already matched by URL
+                var probed = 0
+                val updatedAtts = payload.attachments.map { att ->
+                    val urlKey = normalizeCdnPathKey(att.url)
+                    val needsProbe = probed < 8 &&
+                        att.fileName.endsWith(".json", ignoreCase = true) &&
+                        isGenericFileName(att.fileName) &&
+                        (urlKey.isEmpty() || urlKey !in lk.hoardedUrls)
+                    if (needsProbe) {
+                        probed++
+                        val realName = probeJsonInternalName(att.url)
+                        if (realName.isNotEmpty()) att.copy(internalName = realName) else att
+                    } else {
+                        att
+                    }
+                }
+                payload.copy(attachments = updatedAtts) to lk
+            }
+            showHoardPicker(enrichedPayload, lookup)
         }
     }
 
@@ -667,9 +778,13 @@ class DiscordBrowserActivity : AppCompatActivity() {
             }
             val sub = buildString {
                 if (statusBadges.isNotEmpty()) append("【${statusBadges.joinToString(" · ")}】")
+                if (att.internalName.isNotBlank() && !att.internalName.equals(att.fileName.substringBeforeLast('.'), ignoreCase = true)) {
+                    if (isNotEmpty()) append(" ")
+                    append("内容：${att.internalName}")
+                }
                 if (att.author.isNotBlank()) {
                     if (isNotEmpty()) append(" ")
-                    append("作者：${att.author}")
+                    append("发件：${att.author}")
                 }
             }
             PickerItem(id = att.id, title = att.fileName, subtitle = sub)
@@ -917,12 +1032,18 @@ class DiscordBrowserActivity : AppCompatActivity() {
         ) { picked ->
             when (picked.id) {
                 "__HOARD_SELECTION__" -> {
+                    val pageUrl = binding.webDiscord.url.orEmpty()
                     binding.webDiscord.evaluateJavascript(DOM_SCAN_JS) { rawResult ->
-                        val payload = parseScanResult(rawResult)
-                        if (payload.selectedText.isNotBlank()) {
-                            showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
-                        } else {
-                            showHoardMessagePicker(payload)
+                        val rawPayload = parseScanResult(rawResult)
+                        lifecycleScope.launch {
+                            val payload = withContext(Dispatchers.IO) {
+                                enrichPayloadWithTokenOp(rawPayload, pageUrl)
+                            }
+                            if (payload.selectedText.isNotBlank()) {
+                                showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
+                            } else {
+                                showHoardMessagePicker(payload)
+                            }
                         }
                     }
                 }
@@ -1724,6 +1845,39 @@ class DiscordBrowserActivity : AppCompatActivity() {
             val clean = rawUrl.trim().substringBefore('?').substringBefore('#').lowercase()
             val idx = clean.indexOf("/attachments/")
             return if (idx >= 0) clean.substring(idx) else clean
+        }
+
+        private val GENERIC_NAME_SET = setOf(
+            "theme", "themes", "preset", "presets", "world", "worldbook", "worldinfo", "lorebook",
+            "character", "char", "card", "regex", "script", "scripts", "helper", "qr", "quickreply",
+            "image", "img", "photo", "pic", "picture", "avatar", "cover", "bg", "background",
+            "default", "new", "test", "demo", "untitled", "unnamed", "copy", "export", "download",
+            "file", "data", "config", "settings", "backup", "json", "png", "txt", "zip",
+            "screenshot", "wx_camera", "mmexport", "unknown", "attachment", "message",
+            "美化", "预设", "世界书", "角色卡", "角色", "正则", "脚本", "助手", "快速回复",
+            "背景", "背景图", "封面", "头像", "开场白", "文档", "未命名", "新建", "测试",
+            "副本", "导出", "文件", "图片", "图", "压缩包", "默认", "备份"
+        )
+
+        /**
+         * Returns true when a filename/stem is too generic or too short (e.g. theme.json, preset.json,
+         * 1.png, image0.png, 未命名.json) to safely treat as a unique resource identity across different authors.
+         */
+        private fun isGenericFileName(rawName: String): Boolean {
+            val trimmed = rawName.trim().lowercase()
+            if (trimmed.isEmpty()) return true
+            val stem = trimmed.substringBeforeLast('.').trim()
+            if (stem.length < 4) return true
+            if (Regex("""^\d+$""").matches(stem)) return true
+            // Strip common numeric/copy suffixes: image0, preset_1, theme (2), IMG_20260101, Screenshot_123
+            val base = stem
+                .replace(Regex("""[\s_\-()（）]*\d+$"""), "")
+                .replace(Regex("""[\s_\-]*(copy|副本|v\d+|final|new|edit|fixed|bak)$"""), "")
+                .trim()
+            if (base.isEmpty() || base.length < 2) return true
+            if (stem in GENERIC_NAME_SET || base in GENERIC_NAME_SET) return true
+            if (stem.startsWith("img_") || stem.startsWith("screenshot") || stem.startsWith("wx_camera") || stem.startsWith("mmexport")) return true
+            return false
         }
         /**
          * Injects a lightweight mobile-adaptation CSS layer into Discord Web:

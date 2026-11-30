@@ -73,6 +73,7 @@ class DiscordWatchRepository private constructor(private val appContext: Context
     private val lock = Any()
     private val file: File = File(appContext.filesDir, "discord_watch_v1.json")
     private val tokenPrefs by lazy { appContext.getSharedPreferences("st_vault_watch_token", Context.MODE_PRIVATE) }
+    private val opCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
     private val httpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -103,11 +104,88 @@ class DiscordWatchRepository private constructor(private val appContext: Context
         for (i in channels.indices) {
             val ch = channels[i]
             if (channelId == null || ch.id == channelId) {
-                channels[i] = ch.copy(seenPostIds = emptyList(), lastMaxPostId = 0L)
+                channels[i] = ch.copy(seenPostIds = emptyList(), lastMaxPostId = 0L, lastCheckedAt = 0L)
                 changed = true
             }
         }
         if (changed) saveLocked()
+    }
+
+    /**
+     * Accurately resolves the real thread OP (owner) via Discord REST API when a user token is configured.
+     * Cached in memory per threadId so repeated opens inside the same post cost zero requests.
+     */
+    fun fetchThreadOpViaToken(guildId: String, threadId: String): Pair<String, String>? {
+        val tid = threadId.trim()
+        if (tid.isEmpty()) return null
+        opCache[tid]?.let { return it }
+        val cleanToken = getUserToken()
+        if (cleanToken.isEmpty()) return null
+
+        fun getJson(url: String): JSONObject? {
+            return try {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Authorization", cleanToken)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return null
+                    val body = resp.body?.string().orEmpty()
+                    if (body.startsWith("{")) JSONObject(body) else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        // 1) In Discord Forum threads, the starter message ID equals the thread ID!
+        val starter = getJson("https://discord.com/api/v9/channels/$tid/messages/$tid")
+        if (starter != null) {
+            val author = starter.optJSONObject("author")
+            val uid = author?.optString("id").orEmpty().trim()
+            val name = author?.optString("global_name").orEmpty().trim()
+                .ifEmpty { author?.optString("username").orEmpty().trim() }
+            if (name.isNotEmpty()) {
+                val res = name to uid
+                opCache[tid] = res
+                return res
+            }
+        }
+
+        // 2) Fallback: fetch channel object -> owner_id -> guild member nick or user profile
+        val chObj = getJson("https://discord.com/api/v9/channels/$tid")
+        val ownerId = chObj?.optString("owner_id").orEmpty().trim()
+        if (ownerId.isEmpty()) return null
+
+        val gid = guildId.trim().ifEmpty { chObj?.optString("guild_id").orEmpty().trim() }
+        if (gid.isNotEmpty()) {
+            val mem = getJson("https://discord.com/api/v9/guilds/$gid/members/$ownerId")
+            if (mem != null) {
+                val nick = mem.optString("nick").trim()
+                val uObj = mem.optJSONObject("user")
+                val name = nick.ifEmpty {
+                    uObj?.optString("global_name").orEmpty().trim()
+                        .ifEmpty { uObj?.optString("username").orEmpty().trim() }
+                }
+                if (name.isNotEmpty()) {
+                    val res = name to ownerId
+                    opCache[tid] = res
+                    return res
+                }
+            }
+        }
+        val userObj = getJson("https://discord.com/api/v9/users/$ownerId")
+        val uName = userObj?.optString("global_name").orEmpty().trim()
+            .ifEmpty { userObj?.optString("username").orEmpty().trim() }
+        if (uName.isNotEmpty()) {
+            val res = uName to ownerId
+            opCache[tid] = res
+            return res
+        }
+        return null
     }
 
     /**
@@ -143,12 +221,17 @@ class DiscordWatchRepository private constructor(private val appContext: Context
             }
         }
 
-        // Determine stop boundary: catch up to already-seen posts (or 7-day window).
+        // Determine stop boundary: catch up to already-seen posts OR last sweep time (minus 15m safety margin).
         // Brand-new channels (no seen history yet) only fetch 1 page to avoid flooding old threads.
         val seenSet = ch.seenPostIds.toHashSet()
         val isFirstTime = seenSet.isEmpty() && ch.lastMaxPostId == 0L
         val maxPages = if (isFirstTime) 1 else 6 // up to 150 new posts per channel per sweep
-        val recentCutoff = System.currentTimeMillis() - RECENT_POST_WINDOW_MS
+        val nowMs = System.currentTimeMillis()
+        val recentCutoff = if (!isFirstTime && ch.lastCheckedAt > 0L) {
+            max(nowMs - RECENT_POST_WINDOW_MS, ch.lastCheckedAt - LAST_CHECK_GRACE_MS)
+        } else {
+            nowMs - RECENT_POST_WINDOW_MS
+        }
 
         // 1) Try Forum channel search sorted strictly by publish time DESC, auto-paginating until caught up
         val forumCollected = LinkedHashMap<String, ObservedPost>()
@@ -194,7 +277,11 @@ class DiscordWatchRepository private constructor(private val appContext: Context
                     val gid = t.optString("guild_id").trim().ifEmpty { ch.guildId }
                     val isPinned = (t.optInt("flags", 0) and 2) != 0 // Discord ChannelFlags.PINNED = 1 << 1
                     val author = authorByThread[tid].orEmpty()
-                    val realTs = snowflakeToEpochMs(tid).takeIf { it > 0L } ?: (now - i)
+                    val createIso = t.optJSONObject("thread_metadata")?.optString("create_timestamp").orEmpty().trim()
+                    val realTs = parseIso8601ToEpochMs(createIso)
+                        .takeIf { it > 0L }
+                        ?: snowflakeToEpochMs(tid).takeIf { it > 0L }
+                        ?: (now - i)
                     val postUrl = if (gid.isNotEmpty()) {
                         "https://discord.com/channels/$gid/$tid"
                     } else {
@@ -638,27 +725,36 @@ class DiscordWatchRepository private constructor(private val appContext: Context
         for (i in channels.indices) {
             val ch = channels[i]
             val rawObs = observedByChannel[ch.id] ?: continue
-            // Sort by Discord Snowflake ID DESC = TRUE post publish time (ignores old posts bumped by comments!)
+            // Sort by TRUE post publish time DESC (prefer thread_metadata.create_timestamp, fallback to Snowflake)
             val obs = rawObs
                 .filter { it.postId.isNotBlank() }
                 .map { p ->
-                    val realTs = snowflakeToEpochMs(p.postId)
+                    val realTs = p.discoveredAt.takeIf { it > 1_420_070_400_000L }
+                        ?: snowflakeToEpochMs(p.postId)
                     if (realTs > 0L) p.copy(discoveredAt = realTs) else p
                 }
-                .sortedByDescending { it.postId.toLongOrNull() ?: 0L }
+                .sortedWith(compareByDescending<ObservedPost> { it.discoveredAt }.thenByDescending { it.postId.toLongOrNull() ?: 0L })
 
             val oldSeen = ch.seenPostIds.toHashSet()
             val prevMaxId = ch.lastMaxPostId.takeIf { it > 0L }
                 ?: oldSeen.mapNotNull { it.toLongOrNull() }.maxOrNull() ?: 0L
             val isFirstTime = prevMaxId == 0L && oldSeen.isEmpty()
 
-            val recentCutoff = now - RECENT_POST_WINDOW_MS
+            // For established channels, only accept posts published at/after the previous sweep (minus 15m grace)
+            // so older threads from previous pages or bumped threads NEVER resurface as "new".
+            val sevenDayCutoff = now - RECENT_POST_WINDOW_MS
+            val strictCutoff = if (!isFirstTime && ch.lastCheckedAt > 0L) {
+                max(sevenDayCutoff, ch.lastCheckedAt - LAST_CHECK_GRACE_MS)
+            } else {
+                sevenDayCutoff
+            }
             val fresh = if (isFirstTime) {
-                obs
+                val recentOnly = obs.filter { it.discoveredAt == 0L || it.discoveredAt >= sevenDayCutoff }
+                if (recentOnly.isNotEmpty()) recentOnly else obs.take(3)
             } else {
                 obs.filter { p ->
-                    val realTs = snowflakeToEpochMs(p.postId)
-                    p.postId !in oldSeen && (realTs == 0L || realTs >= recentCutoff)
+                    val realTs = p.discoveredAt.takeIf { it > 0L } ?: snowflakeToEpochMs(p.postId)
+                    p.postId !in oldSeen && (realTs == 0L || realTs >= strictCutoff)
                 }
             }
 
@@ -809,6 +905,20 @@ class DiscordWatchRepository private constructor(private val appContext: Context
         private const val MAX_FEED_ITEMS = 200
         private const val FIRST_SWEEP_KEEP_TOP = 15
         private const val RECENT_POST_WINDOW_MS = 7L * 24 * 60 * 60 * 1000L // 7 days
+        private const val LAST_CHECK_GRACE_MS = 15L * 60 * 1000L // 15 min clock/delay grace
+
+        fun parseIso8601ToEpochMs(iso: String): Long {
+            if (iso.isBlank()) return 0L
+            return try {
+                java.time.Instant.parse(iso).toEpochMilli()
+            } catch (_: Exception) {
+                try {
+                    java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+                } catch (_: Exception) {
+                    0L
+                }
+            }
+        }
 
         private val BRACKET_TAG_RE = Regex("(【[^】]{1,14}】|\\[[^\\]]{1,14}]|「[^」]{1,14}」|（[^）]{1,10}）|\\([^)]{1,10}\\))")
         private val HASH_TAG_RE = Regex("#[^\\s#]{1,16}")
