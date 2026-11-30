@@ -72,6 +72,11 @@
             android:windowSoftInputMode="adjustPan" />
 
         <activity
+            android:name=".ui.QqHoardActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".ui.FileBrowserActivity"
             android:exported="false" />
 

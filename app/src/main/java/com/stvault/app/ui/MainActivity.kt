@@ -857,10 +857,35 @@ class MainActivity : AppCompatActivity() {
         binding.drawer.drawerItemComponents.setOnClickListener { switchWorkspace("components") }
         binding.drawer.drawerItemHoard.setOnClickListener {
             binding.drawerLayout.closeDrawer(GravityCompat.START)
-            startActivity(
-                Intent(this, DiscordBrowserActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                }
+            val hoardPrefs = getSharedPreferences("st_inbox_prefs", Context.MODE_PRIVATE)
+            val lastSource = hoardPrefs.getString("last_hoard_source", "discord") ?: "discord"
+            val qqUnread = com.stvault.app.core.QqOneBotRepository.getInstance(this).getUnreadCount()
+            val qqSub = if (qqUnread > 0) "OneBot 直连 · $qqUnread 条未读新文件" else "OneBot 直连 · 群文件 / 群消息 JSON / 追新"
+            VaultSheets.actionList(
+                ctx = this,
+                title = "选择囤囤来源",
+                actions = listOf(
+                    SheetAction(
+                        label = "Discord 囤囤",
+                        subtitle = "网页浏览 · Token 追新 · 一键批量囤入",
+                        checked = lastSource == "discord"
+                    ) {
+                        hoardPrefs.edit().putString("last_hoard_source", "discord").apply()
+                        startActivity(
+                            Intent(this, DiscordBrowserActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                            }
+                        )
+                    },
+                    SheetAction(
+                        label = "QQ 囤囤",
+                        subtitle = qqSub,
+                        checked = lastSource == "qq"
+                    ) {
+                        hoardPrefs.edit().putString("last_hoard_source", "qq").apply()
+                        startActivity(Intent(this, QqHoardActivity::class.java))
+                    }
+                )
             )
         }
         binding.drawer.drawerItemInbox.setOnClickListener {
