@@ -1236,10 +1236,11 @@ class VaultRepository private constructor(private val appContext: Context) {
             if (members.size < 2) return
             val derivedTags = ThemeVariantGrouper.deriveVariantTags(cleanSeriesName, members.map { it.name })
             for ((idx, cur) in members.withIndex()) {
+                val keepExistingSt = cur.variantTag.startsWith("ST&", ignoreCase = true)
                 sourcesMap[cur.id] = cur.copy(
                     seriesKey = key,
                     seriesName = cleanSeriesName,
-                    variantTag = derivedTags.getOrNull(idx).orEmpty()
+                    variantTag = if (keepExistingSt) cur.variantTag else derivedTags.getOrNull(idx).orEmpty()
                 )
             }
         }

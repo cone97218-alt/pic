@@ -72,6 +72,13 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         }
     }
 
+    private fun healTruncatedVersionTag(saved: String, autoVer: String): String {
+        if (saved.isBlank()) return autoVer
+        if (saved.startsWith("ST&", ignoreCase = true)) return saved
+        if (autoVer.isNotBlank() && autoVer.startsWith("$saved.")) return autoVer
+        return saved
+    }
+
     private fun sha256Short(bytes: ByteArray): String {
         val md = MessageDigest.getInstance("SHA-256")
         return md.digest(bytes).take(10).joinToString("") { "%02x".format(it) }
@@ -159,7 +166,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                     sourceRef = o.optString("sourceRef", ""),
                     seriesKey = o.optString("seriesKey", "").ifBlank { autoSeries },
                     seriesName = o.optString("seriesName", ""),
-                    versionTag = o.optString("versionTag", "").ifBlank { autoVer },
+                    versionTag = healTruncatedVersionTag(o.optString("versionTag", ""), autoVer),
                     addedAt = o.optLong("addedAt", 0L)
                 )
                 if (rec.id.isNotEmpty()) charactersMap[rec.id] = rec
@@ -1319,7 +1326,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                     originCardName = o.optString("originCardName", ""),
                     seriesKey = o.optString("seriesKey", "").ifBlank { autoSeries },
                     seriesName = o.optString("seriesName", ""),
-                    versionTag = o.optString("versionTag", "").ifBlank { autoVer },
+                    versionTag = healTruncatedVersionTag(o.optString("versionTag", ""), autoVer),
                     categories = readJsonStringList(o.optJSONArray("categories")),
                     addedAt = o.optLong("addedAt", 0L)
                 )
@@ -1675,7 +1682,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                     contentHash = o.optString("contentHash", ""),
                     seriesKey = o.optString("seriesKey", "").ifBlank { autoSeries },
                     seriesName = o.optString("seriesName", ""),
-                    versionTag = o.optString("versionTag", "").ifBlank { autoVer },
+                    versionTag = healTruncatedVersionTag(o.optString("versionTag", ""), autoVer),
                     addedAt = o.optLong("addedAt", 0L)
                 )
                 if (rec.id.isNotEmpty()) presetsMap[rec.id] = rec
@@ -1939,7 +1946,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                     contentHash = o.optString("contentHash", ""),
                     seriesKey = o.optString("seriesKey", "").ifBlank { autoSeries },
                     seriesName = o.optString("seriesName", ""),
-                    versionTag = o.optString("versionTag", "").ifBlank { autoVer },
+                    versionTag = healTruncatedVersionTag(o.optString("versionTag", ""), autoVer),
                     categories = readJsonStringList(o.optJSONArray("categories")),
                     addedAt = o.optLong("addedAt", 0L)
                 )

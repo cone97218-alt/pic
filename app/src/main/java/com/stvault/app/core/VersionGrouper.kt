@@ -25,22 +25,31 @@ object VersionGrouper {
             .getString("pref_${type}_$seriesKey", null)
     }
 
+    private val KNOWN_EXT_REGEX = Regex(
+        """\.(?:json|png|jpg|jpeg|webp|gif|txt|md|yaml|yml|zip|rar|7z|css|js|html|htm|jsonl)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun stripKnownExt(rawName: String): String =
+        rawName.substringAfterLast('/').replace(KNOWN_EXT_REGEX, "").trim()
+
+    // Ordered by priority: numeric versions first (vX.Y / X.Y), then date, then Chinese "xx版"
     private val VERSION_PATTERNS = listOf(
-        // v1.2.3, V2.0, ver1.5, v1.2-beta, v1.2_fix
-        Regex("""[\s_\-\.\(\[\【]*(?:v|ver|version)[\s._\-]*(\d+(?:\.\d+){0,3}[a-zA-Z0-9\-]*)[\)\]\】\s]*$""", RegexOption.IGNORE_CASE),
-        // Trailing date stamp: 20260301, 2026-03-01, 2026.03.01
-        Regex("""[\s_\-\(\[\【]*(20\d{2}[\-.]?\d{2}[\-.]?\d{2})[\)\]\】\s]*$"""),
-        // Pure trailing dotted version: 1.2, 2.0.1
-        Regex("""[\s_\-\(\[\【]+(\d+\.\d+(?:\.\d+)?[a-zA-Z]?)[\)\]\】\s]*$"""),
-        // Chinese release suffixes: 最终版, 修复版, 优化版, 重制版, 第二版, 完整版, 测试版
-        Regex("""[\s_\-\(\[\【]*((?:最终|修复|优化|重制|完整|测试|正式|更新|精简|魔改|第[一二三四五六七八九十\d]+)版?\d*)[\)\]\】\s]*$""")
+        // 0 (high): v1.2.3, V2.0, ver1.5, v1.2-beta, v1.2_fix
+        Regex("""[\s_\-\.\(\[\【]*(?:v|ver|version)[\s._\-]*(\d+(?:\.\d+){0,3}[a-zA-Z0-9\-]*)[\)\]\】\s]*$""", RegexOption.IGNORE_CASE) to 3,
+        // 1 (high): Pure trailing dotted version: 1.2, 2.0.1, 3.5a (allows directly after CJK without space)
+        Regex("""(?<!\d)[\s_\-\(\[\【]*(\d+\.\d+(?:\.\d+){0,2}[a-zA-Z]?)[\)\]\】\s]*$""") to 3,
+        // 2 (medium): Trailing date stamp: 20260301, 2026-03-01, 2026.03.01
+        Regex("""[\s_\-\(\[\【]*(20\d{2}[\-.]?\d{2}[\-.]?\d{2})[\)\]\】\s]*$""") to 2,
+        // 3 (low): Chinese release suffixes: 最终版, 修复版, 优化版, 重制版, 第二版, 完整版, 测试版
+        Regex("""[\s_\-\(\[\【]*((?:最终|修复|优化|重制|完整|测试|正式|更新|精简|魔改|第[一二三四五六七八九十\d]+)版?\d*)[\)\]\】\s]*$""") to 1
     )
 
     fun extractDisplaySeriesName(rawName: String): String {
-        var base = rawName.substringAfterLast('/').substringBeforeLast('.').trim()
+        var base = stripKnownExt(rawName)
         for (pass in 0 until 2) {
             var matched = false
-            for (pat in VERSION_PATTERNS) {
+            for ((pat, _) in VERSION_PATTERNS) {
                 val m = pat.find(base)
                 if (m != null && m.range.first > 0) {
                     base = base.substring(0, m.range.first).trimEnd(' ', '_', '-', '.', '(', '[', '【')
@@ -50,7 +59,7 @@ object VersionGrouper {
             }
             if (!matched) break
         }
-        return base.ifBlank { rawName.substringAfterLast('/').substringBeforeLast('.').trim() }
+        return base.ifBlank { stripKnownExt(rawName) }
     }
 
     /**
@@ -60,18 +69,20 @@ object VersionGrouper {
         rawName: String,
         explicitVersion: String = ""
     ): Pair<String, String> {
-        var base = rawName.substringAfterLast('/').substringBeforeLast('.').trim()
+        var base = stripKnownExt(rawName)
         var foundVersion = explicitVersion.trim()
+        var foundPriority = if (foundVersion.isNotEmpty()) 10 else 0
 
-        // Iteratively strip trailing version/date markers
+        // Iteratively strip trailing version/date markers; higher-priority numeric versions win over "xx版"
         for (pass in 0 until 2) {
             var matched = false
-            for (pat in VERSION_PATTERNS) {
+            for ((pat, priority) in VERSION_PATTERNS) {
                 val m = pat.find(base)
                 if (m != null && m.range.first > 0) {
                     val candidateVer = m.groupValues.getOrNull(1)?.trim().orEmpty()
-                    if (foundVersion.isEmpty() && candidateVer.isNotEmpty()) {
+                    if (candidateVer.isNotEmpty() && priority > foundPriority) {
                         foundVersion = candidateVer
+                        foundPriority = priority
                     }
                     base = base.substring(0, m.range.first).trimEnd(' ', '_', '-', '.', '(', '[', '【')
                     matched = true
@@ -83,7 +94,7 @@ object VersionGrouper {
 
         val normalizedKey = base.lowercase()
             .replace(Regex("""[\s_\-·•]+"""), "")
-            .ifBlank { rawName.lowercase() }
+            .ifBlank { stripKnownExt(rawName).lowercase() }
 
         return normalizedKey to foundVersion
     }

@@ -1053,7 +1053,9 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                     initialTags = allIncomingTags
                 )
                 if (newId != null) {
-                    val allIds = (exactMatches.map { it.first } + newId).distinct()
+                    val existingIds = exactMatches.map { it.first }
+                    val nextStTag = computeNextStVersionTag(module, existingIds, vaultRepo, libRepo)
+                    val allIds = (existingIds + newId).distinct()
                     if (allIds.size >= 2) {
                         when (module) {
                             "themes" -> vaultRepo.mergeThemeSeries(allIds, exactMatch.second)
@@ -1064,12 +1066,20 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                             else -> Unit
                         }
                     }
+                    when (module) {
+                        "themes" -> vaultRepo.updateThemeVariantTag(newId, nextStTag)
+                        "characters" -> libRepo.updateCharacterVersionTag(newId, nextStTag)
+                        "worldbooks" -> libRepo.updateWorldBookVersionTag(newId, nextStTag)
+                        "presets" -> libRepo.updatePresetVersionTag(newId, nextStTag)
+                        "components" -> libRepo.updateComponentVersionTag(newId, nextStTag)
+                        else -> Unit
+                    }
                     recordSyncLog(
                         direction = "pull_from_tavern",
                         action = "imported",
                         module = module,
                         name = exactMatch.second,
-                        summary = "从酒馆归为新版本（保留原版）$tagInfo",
+                        summary = "从酒馆归为新版本 $nextStTag（保留原版）$tagInfo",
                         diffDetail = diffText,
                         deferSave = deferThemeSave
                     )
@@ -1214,6 +1224,30 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 libRepo.importComponentFromText(String(bytes, Charsets.UTF_8), fileName)
             }
         }
+    }
+
+    private fun computeNextStVersionTag(
+        module: String,
+        existingIds: List<String>,
+        vaultRepo: VaultRepository,
+        libRepo: ResourceLibraryRepository
+    ): String {
+        val stRegex = Regex("""^ST&(\d+)$""", RegexOption.IGNORE_CASE)
+        val existingTags: List<String> = when (module) {
+            "themes" -> existingIds.mapNotNull { vaultRepo.getSourceById(it)?.variantTag }
+            "characters" -> existingIds.mapNotNull { libRepo.getCharacterById(it)?.versionTag }
+            "worldbooks" -> existingIds.mapNotNull { libRepo.getWorldBookById(it)?.versionTag }
+            "presets" -> existingIds.mapNotNull { libRepo.getPresetById(it)?.versionTag }
+            "components" -> existingIds.mapNotNull { libRepo.getComponentById(it)?.versionTag }
+            else -> emptyList()
+        }
+        var maxSeq = 0
+        for (tag in existingTags) {
+            val m = stRegex.find(tag.trim()) ?: continue
+            val n = m.groupValues[1].toIntOrNull() ?: continue
+            if (n > maxSeq) maxSeq = n
+        }
+        return "ST&${maxSeq + 1}"
     }
 
     private fun importAndGetId(
