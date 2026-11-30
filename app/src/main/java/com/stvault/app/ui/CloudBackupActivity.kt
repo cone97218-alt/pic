@@ -14,6 +14,7 @@ import com.stvault.app.core.CloudBackupManager
 import com.stvault.app.core.CloudBackupWorker
 import com.stvault.app.databinding.ActivityCloudBackupBinding
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -43,6 +44,26 @@ class CloudBackupActivity : AppCompatActivity() {
         binding.btnVerifyRepo.setOnClickListener { verifyAndConnect() }
         binding.btnBackupNow.setOnClickListener { triggerManualBackup() }
         binding.btnRestore.setOnClickListener { openRestoreFlow() }
+        binding.btnCancelSync.setOnClickListener {
+            mgr.cancelCurrentTask()
+            toast("正在取消当前云端任务...")
+        }
+
+        // Observe global sync progress (covers both manual triggers and background scheduled worker)
+        lifecycleScope.launch {
+            var wasRunning = false
+            mgr.progressFlow.collectLatest { p ->
+                if (p.isRunning) {
+                    wasRunning = true
+                    setBusyState(true, p.stage, p.current, p.total, p.detail, showCancel = true)
+                } else if (wasRunning) {
+                    wasRunning = false
+                    setBusyState(false)
+                    refreshOverviewAndLogs()
+                    loadLocalStatsAsync()
+                }
+            }
+        }
 
         binding.rgAutoInterval.setOnCheckedChangeListener { _, checkedId ->
             val hours = when (checkedId) {
@@ -122,7 +143,14 @@ class CloudBackupActivity : AppCompatActivity() {
         }
     }
 
-    private fun setBusyState(active: Boolean, stage: String = "", current: Int = 0, total: Int = 0, detail: String = "") {
+    private fun setBusyState(
+        active: Boolean,
+        stage: String = "",
+        current: Int = 0,
+        total: Int = 0,
+        detail: String = "",
+        showCancel: Boolean = false
+    ) {
         busy = active
         if (active) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -133,6 +161,7 @@ class CloudBackupActivity : AppCompatActivity() {
         binding.btnRestore.isEnabled = !active
         binding.btnVerifyRepo.isEnabled = !active
         binding.layoutProgress.visibility = if (active) View.VISIBLE else View.GONE
+        binding.btnCancelSync.visibility = if (active && showCancel) View.VISIBLE else View.GONE
         if (active) {
             binding.tvProgressStage.text = if (total > 0) "$stage ($current/$total)" else stage
             binding.pbSync.isIndeterminate = total <= 0

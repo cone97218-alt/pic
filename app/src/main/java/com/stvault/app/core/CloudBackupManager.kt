@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Build
 import android.util.Base64
 import com.stvault.app.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,7 +52,9 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         val stage: String,
         val current: Int = 0,
         val total: Int = 0,
-        val detail: String = ""
+        val detail: String = "",
+        val isRunning: Boolean = false,
+        val trigger: String = ""
     )
 
     data class BackupResult(
@@ -106,6 +111,34 @@ class CloudBackupManager private constructor(private val appContext: Context) {
     }
 
     private val running = AtomicBoolean(false)
+    private val cancelRequested = AtomicBoolean(false)
+    private val _progressFlow = MutableStateFlow(Progress(stage = "", isRunning = false))
+    val progressFlow: StateFlow<Progress> = _progressFlow.asStateFlow()
+
+    fun cancelCurrentTask() {
+        if (running.get()) {
+            cancelRequested.set(true)
+            val cur = _progressFlow.value
+            _progressFlow.value = cur.copy(stage = "正在取消任务...")
+        }
+    }
+
+    private fun emitProgress(
+        trigger: String,
+        stage: String,
+        current: Int = 0,
+        total: Int = 0,
+        detail: String = "",
+        onProgress: ((Progress) -> Unit)? = null
+    ) {
+        val p = Progress(stage = stage, current = current, total = total, detail = detail, isRunning = true, trigger = trigger)
+        _progressFlow.value = p
+        onProgress?.invoke(p)
+    }
+
+    private fun clearProgress() {
+        _progressFlow.value = Progress(stage = "", isRunning = false)
+    }
 
     private val http by lazy {
         OkHttpClient.Builder()
@@ -301,22 +334,24 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         if (!running.compareAndSet(false, true)) {
             return BackupResult(false, message = "已有云端任务正在执行中，请稍候")
         }
+        cancelRequested.set(false)
         try {
             val cfg = getConfig()
             if (!cfg.isConfigured) {
                 return BackupResult(false, message = "尚未配置 GitHub 私有仓库")
             }
 
-            onProgress?.invoke(Progress("正在校验私有仓库权限..."))
+            emitProgress(trigger, "正在校验私有仓库权限...", onProgress = onProgress)
             val (owner, repo, branch) = resolveAndVerifyPrivateRepo(cfg)
                 ?: return failAndLog(trigger, "仓库校验失败：请先在上方点击「测试并连接」确认私有仓库有效")
+            if (cancelRequested.get()) return failAndLog(trigger, "已取消存档")
 
             // 1. Ensure branch HEAD exists (handles completely empty repos)
             val headCommitSha = ensureBranchHead(cfg.token, owner, repo, branch)
                 ?: return failAndLog(trigger, "无法读取或初始化远端分支 $branch")
 
             // 2. Fetch remote HEAD tree (recursive)
-            onProgress?.invoke(Progress("正在拉取云端文件清单..."))
+            emitProgress(trigger, "正在拉取云端文件清单...", onProgress = onProgress)
             val headCommitResp = ghRequest("GET", "/repos/$owner/$repo/git/commits/$headCommitSha", cfg.token)
             if (!headCommitResp.ok) {
                 return failAndLog(trigger, "读取远端提交失败（${headCommitResp.code}）：${headCommitResp.errorMessage}")
@@ -338,8 +373,9 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             }
 
             // 3. Scan local files & compute standard Git blob SHA-1
-            onProgress?.invoke(Progress("正在扫描本地资源并计算指纹..."))
+            emitProgress(trigger, "正在扫描本地资源并计算指纹...", onProgress = onProgress)
             val (localItems, skippedOversize) = collectLocalItems()
+            if (cancelRequested.get()) return failAndLog(trigger, "已取消存档")
 
             val localMap = LinkedHashMap<String, LocalItem>()
             for (item in localItems) {
@@ -402,14 +438,17 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             var uploadedBytes = 0L
             val uploadedShas = HashMap<String, String>()
             for ((idx, item) in toUpload.withIndex()) {
+                if (cancelRequested.get()) {
+                    return failAndLog(trigger, "已手动取消（已传 $idx/${toUpload.size}）")
+                }
                 val displayName = item.repoPath.substringAfterLast('/')
-                onProgress?.invoke(
-                    Progress(
-                        stage = "正在增量上传文件...",
-                        current = idx + 1,
-                        total = toUpload.size,
-                        detail = displayName
-                    )
+                emitProgress(
+                    trigger = trigger,
+                    stage = "[$trigger] 正在增量上传文件...",
+                    current = idx + 1,
+                    total = toUpload.size,
+                    detail = "$displayName (${formatBytes(item.size)})",
+                    onProgress = onProgress
                 )
                 val sha = uploadBlobWithRetry(cfg.token, owner, repo, item)
                     ?: return failAndLog(trigger, "上传文件失败：${item.repoPath}")
@@ -418,7 +457,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             }
 
             // 6. Create new complete Git Tree (atomic snapshot; preserves unmanaged root files like README.md)
-            onProgress?.invoke(Progress("正在生成云端存档快照..."))
+            emitProgress(trigger, "[$trigger] 正在生成云端存档快照...", onProgress = onProgress)
             val newTreeArr = JSONArray()
             // Preserve unmanaged files (e.g. README.md)
             for ((path, sha) in remoteBlobs) {
@@ -496,6 +535,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         } catch (e: Exception) {
             return failAndLog(trigger, "存档异常：${e.message ?: e.javaClass.simpleName}")
         } finally {
+            cancelRequested.set(false)
+            clearProgress()
             running.set(false)
         }
     }
@@ -553,13 +594,14 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         if (!running.compareAndSet(false, true)) {
             return RestoreResult(false, "已有云端任务正在执行中，请稍候")
         }
+        cancelRequested.set(false)
         try {
             val cfg = getConfig()
             if (!cfg.isConfigured) return RestoreResult(false, "尚未配置 GitHub 私有仓库")
             val (owner, repo, branch) = resolveAndVerifyPrivateRepo(cfg)
                 ?: return RestoreResult(false, "仓库校验失败，请先点击「测试并连接」")
 
-            onProgress?.invoke(Progress("正在读取云端存档清单..."))
+            emitProgress("云端恢复", "正在读取云端存档清单...", onProgress = onProgress)
             val targetCommitSha = if (!commitSha.isNullOrBlank()) {
                 commitSha
             } else {
@@ -612,15 +654,18 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             var downloadedBytes = 0L
             var prefsJsonBytes: ByteArray? = null
             for ((idx, pair) in toDownload.withIndex()) {
+                if (cancelRequested.get()) {
+                    return restoreFailAndLog("已手动取消恢复（已下载 $idx/${toDownload.size}）")
+                }
                 val (path, blobSha) = pair
                 val displayName = path.substringAfterLast('/')
-                onProgress?.invoke(
-                    Progress(
-                        stage = "正在从云端恢复文件...",
-                        current = idx + 1,
-                        total = toDownload.size,
-                        detail = displayName
-                    )
+                emitProgress(
+                    trigger = "云端恢复",
+                    stage = "[云端恢复] 正在下载文件...",
+                    current = idx + 1,
+                    total = toDownload.size,
+                    detail = displayName,
+                    onProgress = onProgress
                 )
                 if (path == PREFS_REPO_PATH) {
                     val bytes = downloadBlobBytesWithRetry(cfg.token, owner, repo, blobSha)
@@ -678,6 +723,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         } catch (e: Exception) {
             return restoreFailAndLog("恢复异常：${e.message ?: e.javaClass.simpleName}")
         } finally {
+            cancelRequested.set(false)
+            clearProgress()
             running.set(false)
         }
     }

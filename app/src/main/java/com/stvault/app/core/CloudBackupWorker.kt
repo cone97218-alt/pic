@@ -51,6 +51,7 @@ class CloudBackupWorker(
                 .build()
 
             val req = PeriodicWorkRequestBuilder<CloudBackupWorker>(hours, TimeUnit.HOURS)
+                .setInitialDelay(hours, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
 
