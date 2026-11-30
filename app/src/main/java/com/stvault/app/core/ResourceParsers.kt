@@ -55,6 +55,7 @@ object WorldBookParser {
     }
 
     private fun parseEntry(o: JSONObject, fallbackUid: Int): ParsedWorldEntry {
+        val ext = o.optJSONObject("extensions")
         val uid = o.optInt("uid", o.optInt("id", fallbackUid))
         val keys = readStringList(o.optJSONArray("key") ?: o.optJSONArray("keys"))
         val secondaryKeys = readStringList(o.optJSONArray("keysecondary") ?: o.optJSONArray("secondary_keys"))
@@ -64,7 +65,28 @@ object WorldBookParser {
         val constant = o.optBoolean("constant", false)
         val enabled = if (o.has("disable")) !o.optBoolean("disable", false) else o.optBoolean("enabled", true)
         val order = o.optInt("order", o.optInt("insertion_order", 100))
-        val depth = o.optInt("depth", 4)
+
+        // SillyTavern stores real position/depth/role in `extensions` for Character Card V2/V3 embedded books,
+        // and at top-level for standalone World Info JSON. Prefer `extensions` when present.
+        val position = parsePosition(ext?.opt("position"))
+            ?: parsePosition(o.opt("position"))
+            ?: 0
+        val depth = when {
+            ext != null && ext.has("depth") && !ext.isNull("depth") -> ext.optInt("depth", 4)
+            o.has("depth") && !o.isNull("depth") -> o.optInt("depth", 4)
+            else -> 4
+        }
+        val role = when {
+            ext != null && ext.has("role") && !ext.isNull("role") -> ext.optInt("role", 0)
+            o.has("role") && !o.isNull("role") -> o.optInt("role", 0)
+            else -> 0
+        }
+        val outletName = ext?.optString("outletName", "").orEmpty()
+            .ifBlank { ext?.optString("outlet_name", "").orEmpty() }
+            .ifBlank { o.optString("outletName", "") }
+            .ifBlank { o.optString("outlet_name", "") }
+            .trim()
+
         return ParsedWorldEntry(
             uid = uid,
             title = title,
@@ -74,8 +96,29 @@ object WorldBookParser {
             constant = constant,
             enabled = enabled,
             order = order,
-            depth = depth
+            depth = depth,
+            position = position,
+            role = role,
+            outletName = outletName
         )
+    }
+
+    private fun parsePosition(raw: Any?): Int? {
+        if (raw == null || raw == JSONObject.NULL) return null
+        if (raw is Number) return raw.toInt()
+        val s = raw.toString().trim().lowercase()
+        s.toIntOrNull()?.let { return it }
+        return when (s) {
+            "before_char", "beforechar", "0" -> 0
+            "after_char", "afterchar", "1" -> 1
+            "before_an", "antop", "before_at", "2" -> 2
+            "after_an", "anbottom", "after_at", "3" -> 3
+            "at_depth", "atdepth", "depth", "4" -> 4
+            "before_em", "emtop", "5" -> 5
+            "after_em", "embottom", "6" -> 6
+            "outlet", "7" -> 7
+            else -> null
+        }
     }
 
     private fun readStringList(arr: JSONArray?): List<String> {
@@ -105,9 +148,11 @@ object WorldBookParser {
             obj.put("constant", e.constant)
             obj.put("selective", true)
             obj.put("order", e.order)
-            obj.put("position", 0)
+            obj.put("position", e.position)
             obj.put("disable", !e.enabled)
             obj.put("depth", e.depth)
+            obj.put("role", e.role)
+            if (e.outletName.isNotBlank()) obj.put("outletName", e.outletName)
             entriesObj.put(index.toString(), obj)
         }
         root.put("name", name)

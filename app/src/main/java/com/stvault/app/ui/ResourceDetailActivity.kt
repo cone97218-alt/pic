@@ -1390,7 +1390,14 @@ class ResourceDetailActivity : AppCompatActivity() {
             e.constant -> DOT_BLUE
             else -> DOT_GREEN
         }
-        val keyLine = if (e.keys.isNotEmpty()) e.keys.take(5).joinToString(" · ") else "深度 ${e.depth} · 顺序 ${e.order}"
+        val posBadge = e.formatPositionBadge()
+        val keyLine = buildString {
+            append("$posBadge · 顺序 ${e.order}")
+            if (e.keys.isNotEmpty()) {
+                append(" · ")
+                append(e.keys.take(5).joinToString("、"))
+            }
+        }
         return DetailItem.CollapsibleEntry(
             title = e.title,
             subtitle = keyLine,

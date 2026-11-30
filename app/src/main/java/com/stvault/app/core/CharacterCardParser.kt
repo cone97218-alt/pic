@@ -17,8 +17,31 @@ data class ParsedWorldEntry(
     val constant: Boolean,
     val enabled: Boolean,
     val order: Int,
-    val depth: Int
-)
+    val depth: Int,
+    val position: Int = 0, // 0=↑Char, 1=↓Char, 2=↑AT, 3=↓AT, 4=@D, 5=↑EM, 6=↓EM, 7=Outlet
+    val role: Int = 0,     // 0=System ⚙, 1=User 👤, 2=Assistant 🤖 (used when position == 4)
+    val outletName: String = ""
+) {
+    /** Formats position/depth/role badge matching native SillyTavern World Info display. */
+    fun formatPositionBadge(): String = when (position) {
+        0 -> "↑Char"
+        1 -> "↓Char"
+        2 -> "↑AT"
+        3 -> "↓AT"
+        4 -> {
+            val roleIcon = when (role) {
+                1 -> "👤"
+                2 -> "🤖"
+                else -> "⚙"
+            }
+            "@D$depth $roleIcon"
+        }
+        5 -> "↑EM"
+        6 -> "↓EM"
+        7 -> if (outletName.isNotBlank()) "Outlet:$outletName" else "Outlet"
+        else -> "↑Char"
+    }
+}
 
 data class ParsedWorldBook(
     val name: String,
