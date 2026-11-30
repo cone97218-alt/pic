@@ -773,35 +773,46 @@ class DiscordBrowserActivity : AppCompatActivity() {
 
     private fun openHoardPickerAsync(payload: ScanPayload) {
         lifecycleScope.launch {
-            val (enrichedPayload, lookup) = withContext(Dispatchers.IO) {
-                val lk = buildHoardLookup()
-                // Strategy:
-                // - JSON attachments: concurrently probe first 8 KB for ALL (up to 16) so renamed files still match & show real names
-                // - PNG attachments: probe ONLY on filename collision (up to 6) to avoid downloading large images unnecessarily
+            val lk = withContext(Dispatchers.IO) { buildHoardLookup() }
+            // Apply any already-cached real names immediately so the picker opens in 0ms
+            val initialAtts = payload.attachments.map { att ->
+                val cacheKey = normalizeCdnPathKey(att.url)
+                val cached = if (cacheKey.isNotEmpty()) probedInternalNameCache[cacheKey] else null
+                if (!cached.isNullOrBlank()) att.copy(internalName = cached) else att
+            }
+            val updater = showHoardPicker(payload.copy(attachments = initialAtts), lk)
+
+            // Concurrently probe uncached attachments in the background and silently refresh the open sheet
+            val probedAtts = withContext(Dispatchers.IO) {
                 var jsonSlots = 0
                 var pngSlots = 0
-                val updatedAtts = coroutineScope {
-                    payload.attachments.map { att ->
+                val updated = coroutineScope {
+                    initialAtts.map { att ->
                         val fnLow = att.fileName.trim().lowercase()
                         val urlKey = normalizeCdnPathKey(att.url)
+                        val alreadyCached = urlKey.isNotEmpty() && probedInternalNameCache.containsKey(urlKey)
                         val alreadyByUrl = urlKey.isNotEmpty() && urlKey in lk.hoardedUrls
-                        val shouldProbeJson = fnLow.endsWith(".json") && jsonSlots < 16
-                        val shouldProbePng = !alreadyByUrl && fnLow.endsWith(".png") && pngSlots < 6 && lk.matchesFilenameCandidate(att)
+                        val shouldProbeJson = !alreadyCached && fnLow.endsWith(".json") && jsonSlots < 16
+                        val shouldProbePng = !alreadyCached && !alreadyByUrl && fnLow.endsWith(".png") && pngSlots < 6 && lk.matchesFilenameCandidate(att)
                         if (shouldProbeJson) jsonSlots++
                         if (shouldProbePng) pngSlots++
                         if (shouldProbeJson || shouldProbePng) {
                             async(Dispatchers.IO) {
                                 val realName = probeAttachmentInternalName(att)
-                                if (realName.isNotEmpty()) att.copy(internalName = realName) else att
+                                if (realName.isNotEmpty() && realName != att.internalName) {
+                                    att.copy(internalName = realName)
+                                } else att
                             }
                         } else {
                             async { att }
                         }
                     }.awaitAll()
                 }
-                payload.copy(attachments = updatedAtts) to lk
+                if (updated != initialAtts) updated else null
             }
-            showHoardPicker(enrichedPayload, lookup)
+            if (probedAtts != null && updater.isShowing()) {
+                updater.updateAttachments(probedAtts)
+            }
         }
     }
 
@@ -845,11 +856,21 @@ class DiscordBrowserActivity : AppCompatActivity() {
         }
     }
 
-    private fun showHoardPicker(payload: ScanPayload, lookup: HoardStatusLookup) {
-        val found = payload.attachments
-        val byId = found.associateBy { it.id }
-        val hoardedIdSet = HashSet<String>()
-        val pickerItems = found.map { att ->
+    private class HoardPickerUpdater(
+        private val onUpdate: (List<PageAttachment>) -> Unit,
+        private val showingCheck: () -> Boolean
+    ) {
+        fun updateAttachments(atts: List<PageAttachment>) = onUpdate(atts)
+        fun isShowing(): Boolean = showingCheck()
+    }
+
+    private fun buildHoardPickerItems(
+        attachments: List<PageAttachment>,
+        lookup: HoardStatusLookup,
+        hoardedIdSet: MutableSet<String>
+    ): List<PickerItem> {
+        hoardedIdSet.clear()
+        return attachments.map { att ->
             val isHoarded = lookup.isHoarded(att)
             val isInstalled = lookup.isInstalled(att)
             if (isHoarded) hoardedIdSet.add(att.id)
@@ -870,6 +891,16 @@ class DiscordBrowserActivity : AppCompatActivity() {
             }
             PickerItem(id = att.id, title = att.fileName, subtitle = sub)
         }
+    }
+
+    private fun formatHoardSheetTitle(totalCount: Int, hoardedCount: Int): String =
+        if (hoardedCount > 0) "发现 $totalCount 个附件（$hoardedCount 个已囤）" else "发现 $totalCount 个附件"
+
+    private fun showHoardPicker(payload: ScanPayload, lookup: HoardStatusLookup): HoardPickerUpdater {
+        val found = payload.attachments
+        val byId = found.associateBy { it.id }.toMutableMap()
+        val hoardedIdSet = HashSet<String>()
+        val pickerItems = buildHoardPickerItems(found, lookup, hoardedIdSet)
         val firstWithAuthor = found.firstOrNull { it.author.isNotBlank() || it.authorUid.isNotBlank() }
 
         val extChips = listOf<Pair<String, (PickerItem) -> Boolean>>(
@@ -885,14 +916,9 @@ class DiscordBrowserActivity : AppCompatActivity() {
             "ZIP" to { it.title.endsWith(".zip", ignoreCase = true) }
         )
 
-        val hoardedCount = hoardedIdSet.size
-        val sheetTitle = if (hoardedCount > 0) {
-            "发现 ${found.size} 个附件（$hoardedCount 个已囤）"
-        } else {
-            "发现 ${found.size} 个附件"
-        }
+        val sheetTitle = formatHoardSheetTitle(found.size, hoardedIdSet.size)
 
-        VaultSheets.multiSelect(
+        val handle = VaultSheets.multiSelect(
             ctx = this,
             title = sheetTitle,
             items = pickerItems,
@@ -943,6 +969,18 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 runBatchHoard(chosen, overrideTags = tags)
             }
         }
+
+        return HoardPickerUpdater(
+            onUpdate = { updatedAtts ->
+                if (!handle.isShowing()) return@HoardPickerUpdater
+                byId.clear()
+                updatedAtts.forEach { byId[it.id] = it }
+                val updatedItems = buildHoardPickerItems(updatedAtts, lookup, hoardedIdSet)
+                val updatedTitle = formatHoardSheetTitle(updatedAtts.size, hoardedIdSet.size)
+                handle.updateItems(updatedItems, updatedTitle)
+            },
+            showingCheck = { handle.isShowing() }
+        )
     }
 
     private fun loadAuthorAliasMap(): JSONObject {

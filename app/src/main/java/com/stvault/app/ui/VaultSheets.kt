@@ -479,6 +479,14 @@ object VaultSheets {
         sheet.show()
     }
 
+    class MultiSelectHandle(
+        private val onUpdate: (List<PickerItem>, String?) -> Unit,
+        private val showingCheck: () -> Boolean
+    ) {
+        fun updateItems(newItems: List<PickerItem>, newTitle: String? = null) = onUpdate(newItems, newTitle)
+        fun isShowing(): Boolean = showingCheck()
+    }
+
     /**
      * Searchable multi-select BottomSheet (ideal for 1~3 level categories!).
      */
@@ -494,14 +502,15 @@ object VaultSheets {
         searchHint: String = "搜索分类...",
         filterChips: List<Pair<String, (PickerItem) -> Boolean>> = emptyList(),
         onConfirm: (List<String>) -> Unit
-    ) {
+    ): MultiSelectHandle {
         val (sheet, root) = createSheet(ctx)
 
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(makeTitle(ctx, title), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val tvTitle = makeTitle(ctx, title)
+        header.addView(tvTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (headerAction != null) {
             header.addView(TextView(ctx).apply {
                 text = headerAction.first
@@ -517,8 +526,9 @@ object VaultSheets {
         }
         root.addView(header)
 
+        val allItems = items.toMutableList()
         val selected = preselectedIds.toMutableSet()
-        val filtered = items.toMutableList()
+        val filtered = allItems.toMutableList()
         var activeChipIdx = 0
         var searchQuery = ""
         var rangeMode = false
@@ -527,7 +537,7 @@ object VaultSheets {
         var btnRangeToggle: TextView? = null
 
         fun refreshToolStatus() {
-            tvSelCount?.text = "已选 ${selected.size} / ${items.size}"
+            tvSelCount?.text = "已选 ${selected.size} / ${allItems.size}"
             btnRangeToggle?.apply {
                 text = if (rangeMode) {
                     if (rangeAnchorPos >= 0) "连选(点终点)" else "连选中"
@@ -660,7 +670,7 @@ object VaultSheets {
         fun rebuildFiltered() {
             val pred = filterChips.getOrNull(activeChipIdx)?.second
             filtered.clear()
-            for (it in items) {
+            for (it in allItems) {
                 if (pred != null && !pred(it)) continue
                 if (searchQuery.isNotEmpty() && !it.title.lowercase().contains(searchQuery)) continue
                 filtered.add(it)
@@ -830,5 +840,15 @@ object VaultSheets {
         }
         root.addView(btnRow)
         sheet.show()
+        return MultiSelectHandle(
+            onUpdate = { newItems, newTitle ->
+                if (!sheet.isShowing) return@MultiSelectHandle
+                if (newTitle != null) tvTitle.text = newTitle
+                allItems.clear()
+                allItems.addAll(newItems)
+                rebuildFiltered()
+            },
+            showingCheck = { sheet.isShowing }
+        )
     }
 }

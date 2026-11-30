@@ -761,6 +761,7 @@ class ThemePreviewActivity : AppCompatActivity() {
                 if (json.optBoolean("noShadows", false)) bodyClasses.add("noShadows")
                 if (json.optBoolean("fast_ui_mode", false)) bodyClasses.add("no-blur")
                 if (json.optBoolean("reduced_motion", false)) bodyClasses.add("reduced-motion")
+                if (json.optBoolean("compact_input_area", false)) bodyClasses.add("compact_input_area")
                 if (json.optBoolean("hideChatAvatars_enabled", false)) bodyClasses.add("hideChatAvatars")
                 if (json.optBoolean("expand_message_actions", false)) bodyClasses.add("expandMessageActions")
                 if (json.has("timer_enabled") && !json.optBoolean("timer_enabled", true)) bodyClasses.add("no-timer")
@@ -842,7 +843,7 @@ class ThemePreviewActivity : AppCompatActivity() {
             "__preview__/ai_avatar?t=$stamp"
         } else {
             "data:image/svg+xml;utf8," +
-                "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E" +
+                "%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300' viewBox='0 0 100 100' preserveAspectRatio='xMidYMid slice'%3E" +
                 "%3Cdefs%3E%3ClinearGradient id='g1' x1='0' y1='0' x2='1' y2='1'%3E" +
                 "%3Cstop offset='0%25' stop-color='%237c6cf6'/%3E%3Cstop offset='100%25' stop-color='%2334d399'/%3E" +
                 "%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' fill='url(%23g1)'/%3E" +
@@ -853,7 +854,7 @@ class ThemePreviewActivity : AppCompatActivity() {
             "__preview__/user_avatar?t=$stamp"
         } else {
             "data:image/svg+xml;utf8," +
-                "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E" +
+                "%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300' viewBox='0 0 100 100' preserveAspectRatio='xMidYMid slice'%3E" +
                 "%3Cdefs%3E%3ClinearGradient id='g2' x1='0' y1='0' x2='1' y2='1'%3E" +
                 "%3Cstop offset='0%25' stop-color='%23f59e0b'/%3E%3Cstop offset='100%25' stop-color='%23f43f5e'/%3E" +
                 "%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' fill='url(%23g2)'/%3E" +
