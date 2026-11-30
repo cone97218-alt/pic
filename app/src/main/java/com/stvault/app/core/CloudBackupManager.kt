@@ -47,7 +47,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         val repo: String = DEFAULT_REPO_NAME,
         val branch: String = "main",
         val autoIntervalHours: Int = INTERVAL_OFF, // 0=off, 6, 12, 24
-        val wifiOnly: Boolean = true
+        val wifiOnly: Boolean = true,
+        val includeAssetsCache: Boolean = false
     ) {
         val fullRepo: String get() = if (owner.isNotBlank() && repo.isNotBlank()) "$owner/$repo" else repo
         val isConfigured: Boolean get() = token.isNotBlank() && repo.isNotBlank()
@@ -100,7 +101,11 @@ class CloudBackupManager private constructor(private val appContext: Context) {
 
     data class LocalStats(
         val fileCount: Int,
-        val totalBytes: Long
+        val totalBytes: Long,
+        val coreCount: Int = 0,
+        val coreBytes: Long = 0L,
+        val assetsCacheCount: Int = 0,
+        val assetsCacheBytes: Long = 0L
     )
 
     private data class LocalItem(
@@ -161,7 +166,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         repo = prefs.getString(KEY_REPO, DEFAULT_REPO_NAME).orEmpty().trim().ifEmpty { DEFAULT_REPO_NAME },
         branch = prefs.getString(KEY_BRANCH, "main").orEmpty().trim().ifEmpty { "main" },
         autoIntervalHours = prefs.getInt(KEY_INTERVAL_HOURS, INTERVAL_OFF),
-        wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, true)
+        wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, true),
+        includeAssetsCache = prefs.getBoolean(KEY_INCLUDE_ASSETS, false)
     )
 
     fun saveConfig(
@@ -170,7 +176,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         repo: String? = null,
         branch: String? = null,
         autoIntervalHours: Int? = null,
-        wifiOnly: Boolean? = null
+        wifiOnly: Boolean? = null,
+        includeAssetsCache: Boolean? = null
     ) {
         val editor = prefs.edit()
         if (token != null) editor.putString(KEY_TOKEN, token.trim())
@@ -179,6 +186,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         if (branch != null) editor.putString(KEY_BRANCH, branch.trim().ifEmpty { "main" })
         if (autoIntervalHours != null) editor.putInt(KEY_INTERVAL_HOURS, autoIntervalHours)
         if (wifiOnly != null) editor.putBoolean(KEY_WIFI_ONLY, wifiOnly)
+        if (includeAssetsCache != null) editor.putBoolean(KEY_INCLUDE_ASSETS, includeAssetsCache)
         editor.apply()
     }
 
@@ -230,26 +238,40 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             .apply()
     }
 
-    /** Quickly counts all local files that would be archived (for UI display). */
+    /** Quickly counts all local files split into core data vs external image-host cache. */
     fun computeLocalStats(): LocalStats {
         val vaultDir = VaultRepository.getInstance(appContext).getVaultRootDir()
-        var count = 0
-        var bytes = 0L
+        val includeAssets = getConfig().includeAssetsCache
+        var coreCount = 0
+        var coreBytes = 0L
+        var assetsCount = 0
+        var assetsBytes = 0L
         if (vaultDir.exists()) {
             vaultDir.walkTopDown().forEach { f ->
                 if (f.isFile && !shouldIgnoreVaultFile(f)) {
-                    count++
-                    bytes += f.length()
+                    val rel = f.relativeTo(vaultDir).invariantSeparatorsPath
+                    if (isAssetsCacheRelPath(rel)) {
+                        assetsCount++
+                        assetsBytes += f.length()
+                    } else {
+                        coreCount++
+                        coreBytes += f.length()
+                    }
                 }
             }
         }
         val watchFile = File(appContext.filesDir, "discord_watch_v1.json")
         if (watchFile.isFile && watchFile.length() > 0L) {
-            count++
-            bytes += watchFile.length()
+            coreCount++
+            coreBytes += watchFile.length()
         }
-        return LocalStats(count, bytes)
+        val activeCount = if (includeAssets) coreCount + assetsCount else coreCount
+        val activeBytes = if (includeAssets) coreBytes + assetsBytes else coreBytes
+        return LocalStats(activeCount, activeBytes, coreCount, coreBytes, assetsCount, assetsBytes)
     }
+
+    private fun isAssetsCacheRelPath(rel: String): Boolean =
+        rel.startsWith("assets/") || rel.startsWith("images/")
 
     /**
      * Validates GitHub token and ensures the target PRIVATE repository exists.
@@ -379,7 +401,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
 
             // 3. Scan local files & compute standard Git blob SHA-1
             emitProgress(trigger, "正在扫描本地资源并计算指纹...", onProgress = onProgress)
-            val (localItems, skippedOversize) = collectLocalItems()
+            val (localItems, skippedOversize) = collectLocalItems(cfg.includeAssetsCache)
             if (cancelRequested.get()) return failAndLog(trigger, "已取消存档")
 
             val localMap = LinkedHashMap<String, LocalItem>()
@@ -403,7 +425,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             }
 
             val deletedPaths = remoteBlobs.keys.filter { p ->
-                isManagedRepoPath(p) && p != MANIFEST_REPO_PATH && !localMap.containsKey(p)
+                isManagedRepoPath(p) && p != MANIFEST_REPO_PATH && !localMap.containsKey(p) &&
+                    (cfg.includeAssetsCache || (!p.startsWith("vault/assets/") && !p.startsWith("vault/images/")))
             }
             val deletedCount = deletedPaths.size
 
@@ -439,110 +462,163 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 toUpload.add(manifestItem)
             }
 
-            // 5. Upload changed/new blobs concurrently (4 workers)
-            val uploadedBytes = AtomicLong(0L)
-            val uploadedShas = ConcurrentHashMap<String, String>()
-            val doneCount = AtomicInteger(0)
-            val firstError = AtomicReference<String?>(null)
-            val pool = Executors.newFixedThreadPool(UPLOAD_CONCURRENCY)
-            try {
-                val futures = toUpload.map { item ->
-                    pool.submit {
-                        if (cancelRequested.get() || firstError.get() != null) return@submit
-                        val sha = uploadBlobWithRetry(cfg.token, owner, repo, item)
-                        if (sha == null) {
-                            firstError.compareAndSet(null, "上传文件失败：${item.repoPath}")
-                            return@submit
+            // 5. Upload changed/new blobs in checkpoint batches (every 200 files committed to GitHub!)
+            //    - Single-file failures are skipped & counted instead of aborting the whole run
+            //    - Hitting GitHub's hourly rate limit or user cancel immediately commits already-uploaded blobs
+            var currentCommitSha = headCommitSha
+            var currentTreeSha = baseTreeSha
+            val totalUploadedBytes = AtomicLong(0L)
+            val totalSucceededCount = AtomicInteger(0)
+            val totalFailedCount = AtomicInteger(0)
+            val processedCount = AtomicInteger(0)
+            val rateLimited = AtomicBoolean(false)
+            val rateResetAtSec = AtomicLong(0L)
+
+            val batches = toUpload.chunked(CHECKPOINT_BATCH_SIZE)
+            val totalBatches = batches.size
+            val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+
+            for ((batchIdx, batch) in batches.withIndex()) {
+                if (cancelRequested.get() || rateLimited.get()) break
+
+                val batchUploadedShas = ConcurrentHashMap<String, String>()
+                val pool = Executors.newFixedThreadPool(UPLOAD_CONCURRENCY)
+                try {
+                    val futures = batch.map { item ->
+                        pool.submit {
+                            if (cancelRequested.get() || rateLimited.get()) return@submit
+                            val res = uploadBlobWithRetry(cfg.token, owner, repo, item)
+                            if (res.rateLimited) {
+                                rateLimited.set(true)
+                                if (res.resetAtSec > 0L) rateResetAtSec.set(res.resetAtSec)
+                                return@submit
+                            }
+                            if (res.sha != null) {
+                                batchUploadedShas[item.repoPath] = res.sha
+                                totalUploadedBytes.addAndGet(item.size)
+                                totalSucceededCount.incrementAndGet()
+                            } else {
+                                totalFailedCount.incrementAndGet()
+                            }
+                            val done = processedCount.incrementAndGet()
+                            val displayName = item.repoPath.substringAfterLast('/')
+                            val failHint = if (totalFailedCount.get() > 0) " · 失败${totalFailedCount.get()}" else ""
+                            emitProgress(
+                                trigger = trigger,
+                                stage = "[$trigger] 分批上传 (${batchIdx + 1}/$totalBatches)$failHint",
+                                current = done,
+                                total = toUpload.size,
+                                detail = "$displayName (${formatBytes(item.size)})",
+                                onProgress = onProgress
+                            )
                         }
-                        uploadedShas[item.repoPath] = sha
-                        uploadedBytes.addAndGet(item.size)
-                        val done = doneCount.incrementAndGet()
-                        val displayName = item.repoPath.substringAfterLast('/')
-                        emitProgress(
-                            trigger = trigger,
-                            stage = "[$trigger] 正在 4 线程增量上传...",
-                            current = done,
-                            total = toUpload.size,
-                            detail = "$displayName (${formatBytes(item.size)})",
-                            onProgress = onProgress
+                    }
+                    for (f in futures) {
+                        try { f.get() } catch (_: Exception) {}
+                    }
+                } finally {
+                    pool.shutdownNow()
+                }
+
+                // Commit this batch as an atomic checkpoint using base_tree (never loses progress!)
+                if (batchUploadedShas.isNotEmpty()) {
+                    emitProgress(
+                        trigger = trigger,
+                        stage = "[$trigger] 正在保存断点 (${batchIdx + 1}/$totalBatches)...",
+                        current = processedCount.get(),
+                        total = toUpload.size,
+                        detail = "本批落盘 ${batchUploadedShas.size} 个文件",
+                        onProgress = onProgress
+                    )
+                    val isLastBatch = (batchIdx == totalBatches - 1) && !cancelRequested.get() && !rateLimited.get()
+                    val deleteNow = if (isLastBatch) deletedPaths else emptyList()
+                    val commitLabel = if (totalBatches == 1 && !cancelRequested.get() && !rateLimited.get()) {
+                        "$trigger $timeStr (+$addedCount ~$updatedCount -${deleteNow.size})"
+                    } else {
+                        "$trigger $timeStr [分批 ${batchIdx + 1}/$totalBatches · +${batchUploadedShas.size}]"
+                    }
+                    val committed = commitDeltaBatch(
+                        token = cfg.token,
+                        owner = owner,
+                        repo = repo,
+                        branch = branch,
+                        parentCommitSha = currentCommitSha,
+                        baseTreeSha = currentTreeSha,
+                        uploadedShas = batchUploadedShas,
+                        deletedPaths = deleteNow,
+                        commitMessage = commitLabel
+                    )
+                    if (committed != null) {
+                        currentCommitSha = committed.first
+                        currentTreeSha = committed.second
+                    } else if (!rateLimited.get()) {
+                        return failAndLog(
+                            trigger,
+                            "保存断点失败（已成功落盘 ${totalSucceededCount.get() - batchUploadedShas.size} 个，可重试续传）"
                         )
                     }
                 }
-                for (f in futures) {
-                    try { f.get() } catch (_: Exception) {}
-                }
-            } finally {
-                pool.shutdownNow()
             }
-            if (cancelRequested.get()) {
-                return failAndLog(trigger, "已手动取消（已传 ${doneCount.get()}/${toUpload.size}）")
-            }
-            firstError.get()?.let { errMsg ->
-                return failAndLog(trigger, errMsg)
-            }
-            val uploadedBytesVal = uploadedBytes.get()
 
-            // 6. Create new complete Git Tree (atomic snapshot; preserves unmanaged root files like README.md)
-            emitProgress(trigger, "[$trigger] 正在生成云端存档快照...", onProgress = onProgress)
-            val newTreeArr = JSONArray()
-            // Preserve unmanaged files (e.g. README.md)
-            for ((path, sha) in remoteBlobs) {
-                if (!isManagedRepoPath(path)) {
-                    newTreeArr.put(
-                        JSONObject()
-                            .put("path", path)
-                            .put("mode", "100644")
-                            .put("type", "blob")
-                            .put("sha", sha)
-                    )
+            // If there were only deletions (no uploads), commit the deletions cleanly
+            if (toUpload.isEmpty() && deletedPaths.isNotEmpty() && !cancelRequested.get() && !rateLimited.get()) {
+                val committed = commitDeltaBatch(
+                    token = cfg.token,
+                    owner = owner,
+                    repo = repo,
+                    branch = branch,
+                    parentCommitSha = currentCommitSha,
+                    baseTreeSha = currentTreeSha,
+                    uploadedShas = emptyMap(),
+                    deletedPaths = deletedPaths,
+                    commitMessage = "$trigger $timeStr (-${deletedPaths.size})"
+                )
+                if (committed != null) {
+                    currentCommitSha = committed.first
+                    currentTreeSha = committed.second
                 }
             }
-            // Add all current local managed files
-            for ((path, item) in localMap) {
-                val blobSha = uploadedShas[path] ?: remoteBlobs[path] ?: item.gitSha
-                newTreeArr.put(
-                    JSONObject()
-                        .put("path", path)
-                        .put("mode", "100644")
-                        .put("type", "blob")
-                        .put("sha", blobSha)
+
+            val okCount = totalSucceededCount.get()
+            val failCount = totalFailedCount.get()
+            val uploadedBytesVal = totalUploadedBytes.get()
+            val sizeText = formatBytes(uploadedBytesVal)
+
+            if (rateLimited.get()) {
+                val waitMin = if (rateResetAtSec.get() > 0L) {
+                    ((rateResetAtSec.get() - System.currentTimeMillis() / 1000L).coerceAtLeast(60L) / 60L).toInt()
+                } else 30
+                val msg = "已保存断点（本轮落盘 $okCount 个 / $sizeText）；触发 GitHub 每小时限额，约 ${waitMin} 分钟后再点「立即存档」即可无缝续传"
+                appendSyncLog(trigger, okCount > 0, msg)
+                return BackupResult(
+                    success = okCount > 0,
+                    message = msg,
+                    commitSha = currentCommitSha,
+                    addedCount = okCount,
+                    uploadedBytes = uploadedBytesVal,
+                    skippedOversize = skippedOversize,
+                    totalFiles = localItems.size
                 )
             }
 
-            val createTreeBody = JSONObject().put("tree", newTreeArr)
-            val newTreeResp = ghRequest("POST", "/repos/$owner/$repo/git/trees", cfg.token, createTreeBody.toString())
-            if (!newTreeResp.ok) {
-                return failAndLog(trigger, "生成云端目录树失败（${newTreeResp.code}）：${newTreeResp.errorMessage}")
-            }
-            val newTreeSha = JSONObject(newTreeResp.body).getString("sha")
-
-            // 7. Create Commit
-            val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
-            val commitMsg = "$trigger $timeStr (+$addedCount ~$updatedCount -$deletedCount)"
-            val createCommitBody = JSONObject()
-                .put("message", commitMsg)
-                .put("tree", newTreeSha)
-                .put("parents", JSONArray().put(headCommitSha))
-            val newCommitResp = ghRequest("POST", "/repos/$owner/$repo/git/commits", cfg.token, createCommitBody.toString())
-            if (!newCommitResp.ok) {
-                return failAndLog(trigger, "创建存档提交失败（${newCommitResp.code}）：${newCommitResp.errorMessage}")
-            }
-            val newCommitSha = JSONObject(newCommitResp.body).getString("sha")
-
-            // 8. Advance branch ref
-            val refBody = JSONObject()
-                .put("sha", newCommitSha)
-                .put("force", false)
-            val refResp = ghRequest("PATCH", "/repos/$owner/$repo/git/refs/heads/$branch", cfg.token, refBody.toString())
-            if (!refResp.ok) {
-                return failAndLog(trigger, "更新远端分支失败（${refResp.code}）：${refResp.errorMessage}")
+            if (cancelRequested.get()) {
+                val msg = "已取消（已安全保存断点 $okCount 个 / $sizeText，下次点存档自动续传）"
+                appendSyncLog(trigger, okCount > 0, msg)
+                return BackupResult(
+                    success = false,
+                    message = msg,
+                    commitSha = currentCommitSha,
+                    addedCount = okCount,
+                    uploadedBytes = uploadedBytesVal,
+                    skippedOversize = skippedOversize,
+                    totalFiles = localItems.size
+                )
             }
 
-            val sizeText = formatBytes(uploadedBytesVal)
             val summary = buildString {
-                append("存档完成：新增 $addedCount，更新 $updatedCount")
+                append("存档完成：已上传 $okCount 个（$sizeText）")
                 if (deletedCount > 0) append("，清理 $deletedCount")
-                append("（上传 $sizeText）")
+                if (failCount > 0) append("，跳过失败 $failCount 个（下次再点自动补传）")
                 if (skippedOversize > 0) append("，跳过 $skippedOversize 个超大文件")
             }
             appendSyncLog(trigger, true, summary)
@@ -550,7 +626,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 success = true,
                 upToDate = false,
                 message = summary,
-                commitSha = newCommitSha,
+                commitSha = currentCommitSha,
                 addedCount = addedCount,
                 updatedCount = updatedCount,
                 deletedCount = deletedCount,
@@ -789,7 +865,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
 
     // ==================== Local Collection & Prefs Serialization ====================
 
-    private fun collectLocalItems(): Pair<List<LocalItem>, Int> {
+    private fun collectLocalItems(includeAssetsCache: Boolean): Pair<List<LocalItem>, Int> {
         val list = mutableListOf<LocalItem>()
         var skippedOversize = 0
 
@@ -797,11 +873,12 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         if (vaultDir.exists()) {
             vaultDir.walkTopDown().forEach { f ->
                 if (f.isFile && !shouldIgnoreVaultFile(f)) {
+                    val rel = f.relativeTo(vaultDir).invariantSeparatorsPath
+                    if (!includeAssetsCache && isAssetsCacheRelPath(rel)) return@forEach
                     val len = f.length()
                     if (len > MAX_GITHUB_BLOB_BYTES) {
                         skippedOversize++
                     } else {
-                        val rel = f.relativeTo(vaultDir).invariantSeparatorsPath
                         val repoPath = "vault/$rel"
                         val sha = computeGitBlobSha(f)
                         list.add(LocalItem(repoPath, f, null, len, sha))
@@ -1015,8 +1092,69 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         return null
     }
 
-    private fun uploadBlobWithRetry(token: String, owner: String, repo: String, item: LocalItem): String? {
-        val rawBytes = item.inlineBytes ?: item.file?.readBytes() ?: return null
+    private data class BlobUploadRes(
+        val sha: String? = null,
+        val rateLimited: Boolean = false,
+        val resetAtSec: Long = 0L
+    )
+
+    private fun commitDeltaBatch(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String,
+        parentCommitSha: String,
+        baseTreeSha: String,
+        uploadedShas: Map<String, String>,
+        deletedPaths: List<String>,
+        commitMessage: String
+    ): Pair<String, String>? {
+        val treeArr = JSONArray()
+        for ((path, sha) in uploadedShas) {
+            treeArr.put(
+                JSONObject()
+                    .put("path", path)
+                    .put("mode", "100644")
+                    .put("type", "blob")
+                    .put("sha", sha)
+            )
+        }
+        for (delPath in deletedPaths) {
+            treeArr.put(
+                JSONObject()
+                    .put("path", delPath)
+                    .put("mode", "100644")
+                    .put("type", "blob")
+                    .put("sha", JSONObject.NULL)
+            )
+        }
+        val treeBody = JSONObject()
+            .put("base_tree", baseTreeSha)
+            .put("tree", treeArr)
+        val treeResp = ghRequest("POST", "/repos/$owner/$repo/git/trees", token, treeBody.toString())
+        if (!treeResp.ok) return null
+        val newTreeSha = try { JSONObject(treeResp.body).getString("sha") } catch (_: Exception) { return null }
+
+        val commitBody = JSONObject()
+            .put("message", commitMessage)
+            .put("tree", newTreeSha)
+            .put("parents", JSONArray().put(parentCommitSha))
+        val commitResp = ghRequest("POST", "/repos/$owner/$repo/git/commits", token, commitBody.toString())
+        if (!commitResp.ok) return null
+        val newCommitSha = try { JSONObject(commitResp.body).getString("sha") } catch (_: Exception) { return null }
+
+        val refBody = JSONObject().put("sha", newCommitSha).put("force", false)
+        val refResp = ghRequest("PATCH", "/repos/$owner/$repo/git/refs/heads/$branch", token, refBody.toString())
+        if (!refResp.ok) return null
+        return newCommitSha to newTreeSha
+    }
+
+    private fun uploadBlobWithRetry(token: String, owner: String, repo: String, item: LocalItem): BlobUploadRes {
+        val rawBytes = try {
+            item.inlineBytes ?: item.file?.readBytes()
+        } catch (_: Exception) {
+            null
+        } ?: return BlobUploadRes()
         val b64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
         val body = JSONObject()
             .put("content", b64)
@@ -1025,24 +1163,28 @@ class CloudBackupManager private constructor(private val appContext: Context) {
 
         var delayMs = 800L
         repeat(4) { attempt ->
-            if (cancelRequested.get()) return null
+            if (cancelRequested.get()) return BlobUploadRes()
             val resp = ghRequest("POST", "/repos/$owner/$repo/git/blobs", token, body)
             if (resp.ok) {
-                return try {
-                    JSONObject(resp.body).getString("sha")
-                } catch (_: Exception) {
-                    null
-                }
+                val sha = try { JSONObject(resp.body).getString("sha") } catch (_: Exception) { null }
+                return BlobUploadRes(sha = sha)
             }
-            // Retry on transient network errors, 5xx, or GitHub secondary rate-limit (403/429)
+            // Primary hourly rate limit exhausted -> stop immediately so caller can save checkpoint!
+            if (resp.rateLimitRemaining == 0 ||
+                (resp.code == 403 && resp.errorMessage.contains("rate limit", ignoreCase = true) &&
+                    !resp.errorMessage.contains("secondary", ignoreCase = true))
+            ) {
+                return BlobUploadRes(rateLimited = true, resetAtSec = resp.rateLimitResetSec)
+            }
+            // Retry on transient network errors, 5xx, or secondary rate limit (429/403)
             if (attempt < 3 && (resp.code == 0 || resp.code >= 500 || resp.code == 429 || resp.code == 403)) {
                 try { Thread.sleep(delayMs) } catch (_: InterruptedException) {}
                 delayMs *= 2
             } else {
-                return null
+                return BlobUploadRes()
             }
         }
-        return null
+        return BlobUploadRes()
     }
 
     private fun downloadBlobBytesWithRetry(token: String, owner: String, repo: String, blobSha: String): ByteArray? {
@@ -1137,7 +1279,14 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         return -1L
     }
 
-    private data class GhResp(val ok: Boolean, val code: Int, val body: String, val errorMessage: String)
+    private data class GhResp(
+        val ok: Boolean,
+        val code: Int,
+        val body: String,
+        val errorMessage: String,
+        val rateLimitRemaining: Int = -1,
+        val rateLimitResetSec: Long = 0L
+    )
 
     private fun ghRequest(method: String, path: String, token: String, jsonBody: String? = null): GhResp {
         return try {
@@ -1159,6 +1308,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
 
             http.newCall(builder.build()).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
+                val rem = resp.header("X-RateLimit-Remaining")?.toIntOrNull() ?: -1
+                val reset = resp.header("X-RateLimit-Reset")?.toLongOrNull() ?: 0L
                 val errMsg = if (!resp.isSuccessful) {
                     try {
                         JSONObject(text).optString("message", "").ifEmpty { resp.message }
@@ -1166,7 +1317,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                         resp.message
                     }
                 } else ""
-                GhResp(resp.isSuccessful, resp.code, text, errMsg)
+                GhResp(resp.isSuccessful, resp.code, text, errMsg, rem, reset)
             }
         } catch (e: Exception) {
             GhResp(false, 0, "", e.message ?: "网络连接失败（请检查梯子/网络）")
@@ -1230,6 +1381,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         private const val KEY_BRANCH = "gh_branch"
         private const val KEY_INTERVAL_HOURS = "auto_interval_hours"
         private const val KEY_WIFI_ONLY = "auto_wifi_only"
+        private const val KEY_INCLUDE_ASSETS = "include_assets_cache"
         private const val KEY_LAST_SYNC_AT = "last_sync_at"
         private const val KEY_LAST_SYNC_SUMMARY = "last_sync_summary"
         private const val KEY_SYNC_LOGS = "sync_logs_json"
@@ -1239,6 +1391,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         private const val MANIFEST_REPO_PATH = "meta/backup_manifest.json"
         private const val MAX_GITHUB_BLOB_BYTES = 95L * 1024L * 1024L
         private const val UPLOAD_CONCURRENCY = 4
+        private const val CHECKPOINT_BATCH_SIZE = 200
 
         const val DEFAULT_REPO_NAME = "st-vault-backup"
         const val INTERVAL_OFF = 0

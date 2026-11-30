@@ -88,6 +88,11 @@ class CloudBackupActivity : AppCompatActivity() {
             mgr.saveConfig(wifiOnly = isChecked)
             CloudBackupWorker.applySchedule(this)
         }
+
+        binding.swIncludeAssets.setOnCheckedChangeListener { _, isChecked ->
+            mgr.saveConfig(includeAssetsCache = isChecked)
+            loadLocalStatsAsync()
+        }
     }
 
     private fun loadConfigToUi() {
@@ -102,6 +107,7 @@ class CloudBackupActivity : AppCompatActivity() {
             else -> binding.rbIntervalOff.isChecked = true
         }
         binding.swWifiOnly.isChecked = cfg.wifiOnly
+        binding.swIncludeAssets.isChecked = cfg.includeAssetsCache
     }
 
     private fun refreshOverviewAndLogs() {
@@ -139,8 +145,14 @@ class CloudBackupActivity : AppCompatActivity() {
     private fun loadLocalStatsAsync() {
         lifecycleScope.launch {
             val stats = withContext(Dispatchers.IO) { mgr.computeLocalStats() }
-            binding.tvLocalStats.text =
-                "本地库共 ${stats.fileCount} 个文件 · ${CloudBackupManager.formatBytes(stats.totalBytes)}（全量含图与分类）"
+            val includeAssets = mgr.getConfig().includeAssetsCache
+            binding.tvLocalStats.text = if (includeAssets) {
+                "本次将同步 ${stats.fileCount} 个文件（${CloudBackupManager.formatBytes(stats.totalBytes)}）" +
+                    "\n核心 ${stats.coreCount} 个 (${CloudBackupManager.formatBytes(stats.coreBytes)}) + 图床缓存 ${stats.assetsCacheCount} 个 (${CloudBackupManager.formatBytes(stats.assetsCacheBytes)})"
+            } else {
+                "本次将同步核心数据 ${stats.coreCount} 个（${CloudBackupManager.formatBytes(stats.coreBytes)}）" +
+                    "\n已跳过图床外链缓存 ${stats.assetsCacheCount} 个（${CloudBackupManager.formatBytes(stats.assetsCacheBytes)}）· 每 200 文件自动断点保存"
+            }
         }
     }
 
