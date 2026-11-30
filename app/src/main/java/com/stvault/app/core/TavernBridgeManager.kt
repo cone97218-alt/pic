@@ -1010,37 +1010,88 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             else -> emptyList()
         }
 
-        // 1. Exact same name -> Compare code diff & Overwrite with latest code from Tavern!
-        val exactMatch = existingList.firstOrNull { (_, n) ->
+        // 1. Exact same name -> Compare code diff & either overwrite or save as new version per user toggle!
+        val exactMatches = existingList.filter { (_, n) ->
             normKey(n) == normKey(incomingDisplayName)
         }
+        val exactMatch = exactMatches.firstOrNull()
         if (exactMatch != null) {
-            val oldRaw = readExistingRawCode(module, exactMatch.first, vaultRepo, libRepo)
             val newRaw = extractIncomingRawCode(module, fileName, bytes)
-            val diffText = VersionDiffEngine.diffRawTexts(oldRaw, newRaw, module)
-            val codeChanged = (diffText != "代码完全一致，未发生变化")
-
-            if (codeChanged) {
-                overwriteMatchedItem(module, exactMatch.first, fileName, bytes, vaultRepo, libRepo, deferThemeSave)
+            // Check all same-name versions so repeated pulls never create duplicate versions
+            var identicalFound = false
+            var firstDiffText = ""
+            for ((idx, m) in exactMatches.withIndex()) {
+                val oldRaw = readExistingRawCode(module, m.first, vaultRepo, libRepo)
+                val diff = VersionDiffEngine.diffRawTexts(oldRaw, newRaw, module)
+                if (idx == 0) firstDiffText = diff
+                if (diff == "代码完全一致，未发生变化") {
+                    identicalFound = true
+                    if (module == "themes" && allIncomingTags.isNotEmpty()) {
+                        mergeCategoriesIntoTheme(m.first, allIncomingTags, vaultRepo, deferThemeSave)
+                    }
+                    break
+                }
             }
+            if (identicalFound) {
+                return "unchanged"
+            }
+
+            val diffText = firstDiffText
+            val saveAsNewVersion = appContext
+                .getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
+                .getBoolean("bridge_same_name_as_version", false)
+            val tagInfo = if (allIncomingTags.isNotEmpty()) " · 标签：${allIncomingTags.joinToString("、")}" else ""
+
+            if (saveAsNewVersion) {
+                val newId = importAndGetId(
+                    module = module,
+                    fileName = fileName,
+                    bytes = bytes,
+                    vaultRepo = vaultRepo,
+                    libRepo = libRepo,
+                    deferThemeSave = deferThemeSave,
+                    initialTags = allIncomingTags
+                )
+                if (newId != null) {
+                    val allIds = (exactMatches.map { it.first } + newId).distinct()
+                    if (allIds.size >= 2) {
+                        when (module) {
+                            "themes" -> vaultRepo.mergeThemeSeries(allIds, exactMatch.second)
+                            "characters" -> libRepo.mergeCharacterVersions(allIds, exactMatch.second)
+                            "worldbooks" -> libRepo.mergeWorldBookVersions(allIds, exactMatch.second)
+                            "presets" -> libRepo.mergePresetVersions(allIds, exactMatch.second)
+                            "components" -> libRepo.mergeComponentVersions(allIds, exactMatch.second)
+                            else -> Unit
+                        }
+                    }
+                    recordSyncLog(
+                        direction = "pull_from_tavern",
+                        action = "imported",
+                        module = module,
+                        name = exactMatch.second,
+                        summary = "从酒馆归为新版本（保留原版）$tagInfo",
+                        diffDetail = diffText,
+                        deferSave = deferThemeSave
+                    )
+                    return "imported"
+                }
+                return "unchanged"
+            }
+
+            overwriteMatchedItem(module, exactMatch.first, fileName, bytes, vaultRepo, libRepo, deferThemeSave)
             if (module == "themes" && allIncomingTags.isNotEmpty()) {
                 mergeCategoriesIntoTheme(exactMatch.first, allIncomingTags, vaultRepo, deferThemeSave)
             }
-            val tagInfo = if (allIncomingTags.isNotEmpty()) " · 标签：${allIncomingTags.joinToString("、")}" else ""
-            if (codeChanged) {
-                recordSyncLog(
-                    direction = "pull_from_tavern",
-                    action = "overwritten",
-                    module = module,
-                    name = exactMatch.second,
-                    summary = "从酒馆覆盖更新（代码有改动）$tagInfo",
-                    diffDetail = diffText,
-                    deferSave = deferThemeSave
-                )
-                return "overwritten"
-            } else {
-                return "unchanged"
-            }
+            recordSyncLog(
+                direction = "pull_from_tavern",
+                action = "overwritten",
+                module = module,
+                name = exactMatch.second,
+                summary = "从酒馆覆盖更新（代码有改动）$tagInfo",
+                diffDetail = diffText,
+                deferSave = deferThemeSave
+            )
+            return "overwritten"
         }
 
         // 2. Near-duplicate name -> Record conflict for user decision (skip color/form sibling variants for themes!)

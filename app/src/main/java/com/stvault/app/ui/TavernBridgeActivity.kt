@@ -91,6 +91,23 @@ class TavernBridgeActivity : AppCompatActivity() {
             }
         }
 
+        val sameNameAsVersion = prefs.getBoolean("bridge_same_name_as_version", false)
+        binding.swBridgeSameNameVersion.isChecked = sameNameAsVersion
+        binding.tvSameNameModeHint.text = if (sameNameAsVersion) {
+            "开启时，酒馆同名改动保留原版并归为新版本"
+        } else {
+            "关闭时，酒馆同名改动直接覆盖原版"
+        }
+        binding.swBridgeSameNameVersion.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean("bridge_same_name_as_version", checked).apply()
+            binding.tvSameNameModeHint.text = if (checked) {
+                "开启时，酒馆同名改动保留原版并归为新版本"
+            } else {
+                "关闭时，酒馆同名改动直接覆盖原版"
+            }
+            toast(if (checked) "已切换：酒馆同名改动归为新版本" else "已切换：酒馆同名改动直接覆盖原版")
+        }
+
         binding.btnBridgeClose.setOnClickListener { finish() }
         binding.btnBridgeKeepAlive.setOnClickListener { triggerKeepAliveSetup() }
         refreshKeepAliveBadge()
