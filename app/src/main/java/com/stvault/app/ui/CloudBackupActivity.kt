@@ -236,13 +236,13 @@ class CloudBackupActivity : AppCompatActivity() {
             title = "恢复方式 · $commitLabel",
             actions = listOf(
                 SheetAction(
-                    title = "智能合并恢复（推荐）",
+                    label = "智能合并恢复（推荐）",
                     subtitle = "仅下载本地缺失或有变化的文件，保留你本地新囤的资源"
                 ) {
                     runRestore(commitSha, fullOverwrite = false)
                 },
                 SheetAction(
-                    title = "完全覆盖还原",
+                    label = "完全覆盖还原",
                     subtitle = "将本地库还原到与该云端存档完全一致（清理多余本地文件）",
                     destructive = true
                 ) {
