@@ -31,6 +31,9 @@ import com.stvault.app.databinding.ActivityDiscordBrowserBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -61,6 +64,13 @@ class DiscordBrowserActivity : AppCompatActivity() {
     private val watchRepo by lazy { DiscordWatchRepository.getInstance(this) }
     private var watchSweepJob: Job? = null
     private var cachedHoardedNormalizedNames: Set<String> = emptySet()
+    private val probedInternalNameCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val probeHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(2800, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     private data class PageAttachment(
         val id: String,
@@ -685,20 +695,19 @@ class DiscordBrowserActivity : AppCompatActivity() {
     }
 
     /**
-     * On filename collision only: peeks the real internal name inside a JSON (first 8 KB)
-     * or PNG character card (tEXt chara/ccv3 chunk, <= 3 MB) to verify whether it is truly
-     * the same resource or a different work sharing the same filename.
+     * Peeks the real internal name inside a JSON (first 8 KB) or PNG character card (tEXt chara/ccv3
+     * chunk, <= 3.5 MB), cached by CDN path so repeated opens inside the same post are instant.
      */
     private fun probeAttachmentInternalName(att: PageAttachment): String {
+        val cacheKey = normalizeCdnPathKey(att.url)
+        if (cacheKey.isNotEmpty()) {
+            probedInternalNameCache[cacheKey]?.let { return it }
+        }
         val fnLow = att.fileName.trim().lowercase()
         val isJson = fnLow.endsWith(".json")
         val isPng = fnLow.endsWith(".png")
         if (!isJson && !isPng) return ""
-        return try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(2800, TimeUnit.MILLISECONDS)
-                .readTimeout(3500, TimeUnit.MILLISECONDS)
-                .build()
+        val found = try {
             if (isJson) {
                 val req = Request.Builder()
                     .url(att.url)
@@ -706,67 +715,89 @@ class DiscordBrowserActivity : AppCompatActivity() {
                     .header("Range", "bytes=0-8191")
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
                     .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return ""
-                    val snippet = resp.body?.string()?.take(8192).orEmpty()
-                    if (snippet.isBlank()) return ""
-                    val patterns = listOf(
-                        Regex("\"theme_name\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
-                        Regex("\"scriptName\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
-                        Regex("\"name\"\\s*:\\s*\"([^\"\\\\]{1,80})\"")
-                    )
-                    for (rx in patterns) {
-                        val m = rx.find(snippet)
-                        val v = m?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                        if (v.isNotEmpty()) return v
+                probeHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) ""
+                    else {
+                        val snippet = resp.body?.string()?.take(8192).orEmpty()
+                        if (snippet.isBlank()) ""
+                        else {
+                            val patterns = listOf(
+                                Regex("\"theme_name\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
+                                Regex("\"scriptName\"\\s*:\\s*\"([^\"\\\\]{1,80})\""),
+                                Regex("\"name\"\\s*:\\s*\"([^\"\\\\]{1,80})\"")
+                            )
+                            patterns.firstNotNullOfOrNull { rx ->
+                                rx.find(snippet)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+                            }.orEmpty()
+                        }
                     }
-                    ""
                 }
             } else {
-                // PNG character card collision verification (cap at 3 MB to stay fast & light)
+                // PNG character card collision verification (cap at 3.5 MB to stay fast & light)
                 val req = Request.Builder()
                     .url(att.url)
                     .get()
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
                     .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return ""
-                    val len = resp.body?.contentLength() ?: -1L
-                    if (len > 3_500_000L) return ""
-                    val bytes = resp.body?.bytes() ?: return ""
-                    if (bytes.size > 3_500_000) return ""
-                    val cardJson = com.stvault.app.core.CharacterCardParser.extractJsonFromPng(bytes) ?: return ""
-                    val root = JSONObject(cardJson)
-                    val dataObj = root.optJSONObject("data")
-                    val realName = dataObj?.optString("name")?.trim().orEmpty()
-                        .ifEmpty { root.optString("name").trim() }
-                    realName
+                probeHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) ""
+                    else {
+                        val len = resp.body?.contentLength() ?: -1L
+                        if (len > 3_500_000L) ""
+                        else {
+                            val bytes = resp.body?.bytes()
+                            if (bytes == null || bytes.size > 3_500_000) ""
+                            else {
+                                val cardJson = com.stvault.app.core.CharacterCardParser.extractJsonFromPng(bytes)
+                                if (cardJson == null) ""
+                                else {
+                                    val root = JSONObject(cardJson)
+                                    val dataObj = root.optJSONObject("data")
+                                    dataObj?.optString("name")?.trim().orEmpty()
+                                        .ifEmpty { root.optString("name").trim() }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {
             ""
         }
+        if (cacheKey.isNotEmpty()) {
+            if (probedInternalNameCache.size > 300) probedInternalNameCache.clear()
+            probedInternalNameCache[cacheKey] = found
+        }
+        return found
     }
 
     private fun openHoardPickerAsync(payload: ScanPayload) {
         lifecycleScope.launch {
             val (enrichedPayload, lookup) = withContext(Dispatchers.IO) {
                 val lk = buildHoardLookup()
-                // Only probe real internal name when an attachment collides with an existing filename
-                // (and is not already confirmed by exact Discord attachment URL)
-                var probed = 0
-                val updatedAtts = payload.attachments.map { att ->
-                    val urlKey = normalizeCdnPathKey(att.url)
-                    val alreadyByUrl = urlKey.isNotEmpty() && urlKey in lk.hoardedUrls
-                    val fnLow = att.fileName.trim().lowercase()
-                    val canProbe = fnLow.endsWith(".json") || fnLow.endsWith(".png")
-                    if (!alreadyByUrl && canProbe && probed < 10 && lk.matchesFilenameCandidate(att)) {
-                        probed++
-                        val realName = probeAttachmentInternalName(att)
-                        if (realName.isNotEmpty()) att.copy(internalName = realName) else att
-                    } else {
-                        att
-                    }
+                // Strategy:
+                // - JSON attachments: concurrently probe first 8 KB for ALL (up to 16) so renamed files still match & show real names
+                // - PNG attachments: probe ONLY on filename collision (up to 6) to avoid downloading large images unnecessarily
+                var jsonSlots = 0
+                var pngSlots = 0
+                val updatedAtts = coroutineScope {
+                    payload.attachments.map { att ->
+                        val fnLow = att.fileName.trim().lowercase()
+                        val urlKey = normalizeCdnPathKey(att.url)
+                        val alreadyByUrl = urlKey.isNotEmpty() && urlKey in lk.hoardedUrls
+                        val shouldProbeJson = fnLow.endsWith(".json") && jsonSlots < 16
+                        val shouldProbePng = !alreadyByUrl && fnLow.endsWith(".png") && pngSlots < 6 && lk.matchesFilenameCandidate(att)
+                        if (shouldProbeJson) jsonSlots++
+                        if (shouldProbePng) pngSlots++
+                        if (shouldProbeJson || shouldProbePng) {
+                            async(Dispatchers.IO) {
+                                val realName = probeAttachmentInternalName(att)
+                                if (realName.isNotEmpty()) att.copy(internalName = realName) else att
+                            }
+                        } else {
+                            async { att }
+                        }
+                    }.awaitAll()
                 }
                 payload.copy(attachments = updatedAtts) to lk
             }
