@@ -687,13 +687,19 @@ class VaultRepository private constructor(private val appContext: Context) {
         initialCategories: List<String> = emptyList()
     ): Pair<Int, Boolean> {
         if (urls.isEmpty() && !allowEmptyUrls) return 0 to false
-        val sourceId = sha1Short(if (docUri.isNotBlank()) docUri else name)
+        // When importing without a local URI (e.g. Discord hoard / share), derive ID from contentHash
+        // so multiple themes with the same filename (e.g. "theme.json") but different contents don't overwrite each other.
+        val sourceId = when {
+            docUri.isNotBlank() -> sha1Short(docUri)
+            contentHash.isNotEmpty() -> "th_$contentHash"
+            else -> sha1Short(name)
+        }
         val category = "ui"
         val displayName = extractThemeDisplayName(rawContent, isJson, name)
 
         // Check if an existing record already represents this exact file (by contentHash)
         val existingDup = if (contentHash.isNotEmpty()) {
-            sourcesMap.values.firstOrNull { it.id != sourceId && it.contentHash == contentHash }
+            sourcesMap.values.firstOrNull { (docUri.isBlank() || it.id != sourceId) && it.contentHash == contentHash }
         } else null
 
         if (existingDup != null) {
@@ -709,7 +715,7 @@ class VaultRepository private constructor(private val appContext: Context) {
             sourcesMap[existingDup.id] = existingDup.copy(
                 name = displayName.ifBlank { existingDup.name },
                 fileName = name.ifBlank { existingDup.fileName },
-                docUri = docUri,
+                docUri = docUri.ifBlank { existingDup.docUri },
                 folderName = folderName.ifBlank { existingDup.folderName }
             )
             return 0 to true

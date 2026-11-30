@@ -352,7 +352,12 @@ class ThemePreviewActivity : AppCompatActivity() {
                         val outText = if (repaired) {
                             repo.repairRawText(currentRawText, currentFileName, "base64_webp").repairedText
                         } else currentRawText
-                        val safeName = if (currentFileName.endsWith(".json", ignoreCase = true)) currentFileName else "$currentTitle.json"
+                        val preferredBase = currentTitle.replace(Regex("""[\\/:*?"<>|]"""), "_").trim()
+                        val safeName = when {
+                            preferredBase.isNotEmpty() -> if (preferredBase.endsWith(".json", ignoreCase = true)) preferredBase else "$preferredBase.json"
+                            currentFileName.endsWith(".json", ignoreCase = true) -> currentFileName
+                            else -> "theme.json"
+                        }
                         safeName to outText.toByteArray(Charsets.UTF_8)
                     }
                     if (!bridge.isRunning()) {
@@ -818,11 +823,17 @@ class ThemePreviewActivity : AppCompatActivity() {
         }
 
         // Move render-blocking @import url(...) out of <style> into non-blocking async <link> tags!
+        // Match full quoted/parenthesized URLs so semicolons inside Google Fonts CSS2 URLs (e.g. wght@400;500;600) are preserved intact.
         val asyncLinks = StringBuilder()
-        val importRe = Regex("""@import\s+(?:url\(\s*)?['"]?(https?://[^)'"\s;]+)['"]?\s*\)?\s*;?""", RegexOption.IGNORE_CASE)
+        val importRe = Regex(
+            """@import\s+(?:url\(\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^)\s]+))\s*\)|"(https?://[^"]+)"|'(https?://[^']+)')[^;\r\n]*;?""",
+            RegexOption.IGNORE_CASE
+        )
         val nonBlockingCss = importRe.replace(customCss) { m ->
-            val importUrl = m.groupValues[1]
-            if (!repo.isKnownDeadUrl(importUrl)) {
+            val importUrl = (1..5).firstNotNullOfOrNull { idx ->
+                m.groupValues.getOrNull(idx)?.takeIf { it.isNotEmpty() }
+            }.orEmpty()
+            if (importUrl.isNotEmpty() && !repo.isKnownDeadUrl(importUrl)) {
                 asyncLinks.append(
                     """<link rel="stylesheet" href="${escHtml(importUrl)}" media="print" onload="this.media='all'">""" + "\n"
                 )

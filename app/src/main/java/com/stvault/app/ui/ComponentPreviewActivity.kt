@@ -793,10 +793,15 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 customCss = trimmed
             }
             val asyncLinks = StringBuilder()
-            val importRe = Regex("""@import\s+(?:url\(\s*)?['"]?(https?://[^)'"\s;]+)['"]?\s*\)?\s*;?""", RegexOption.IGNORE_CASE)
+            val importRe = Regex(
+                """@import\s+(?:url\(\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^)\s]+))\s*\)|"(https?://[^"]+)"|'(https?://[^']+)')[^;\r\n]*;?""",
+                RegexOption.IGNORE_CASE
+            )
             val nonBlocking = importRe.replace(customCss) { m ->
-                val importUrl = m.groupValues[1]
-                if (!vaultRepo.isKnownDeadUrl(importUrl)) {
+                val importUrl = (1..5).firstNotNullOfOrNull { idx ->
+                    m.groupValues.getOrNull(idx)?.takeIf { it.isNotEmpty() }
+                }.orEmpty()
+                if (importUrl.isNotEmpty() && !vaultRepo.isKnownDeadUrl(importUrl)) {
                     asyncLinks.append("""<link rel="stylesheet" href="${escapeHtml(importUrl)}" media="print" onload="this.media='all'">""" + "\n")
                 }
                 ""

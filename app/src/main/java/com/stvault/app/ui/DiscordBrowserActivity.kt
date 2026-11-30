@@ -1840,22 +1840,34 @@ class DiscordBrowserActivity : AppCompatActivity() {
                     watchRepo.ingestSweepResults(observedByChannel)
                 }
                 refreshWatchBadge()
-                val msg = buildString {
-                    if (observedByChannel.isEmpty()) {
-                        append(lastApiError ?: "未读取到频道帖子，请确认已登录或 Token 有效")
-                    } else if (summary.newCount > 0) {
-                        append("发现 ${summary.newCount} 条新帖")
-                        if (summary.foldedDuplicateCount > 0) {
-                            append("，已折 ${summary.foldedDuplicateCount} 条跨社区重复")
+                var shouldOpenWatchSheet = false
+                try {
+                    val msg = buildString {
+                        if (observedByChannel.isEmpty()) {
+                            append(lastApiError ?: "未读取到频道帖子，请确认已登录或 Token 有效")
+                        } else if (summary.newCount > 0) {
+                            append("发现 ${summary.newCount} 条新帖")
+                            if (summary.foldedDuplicateCount > 0) {
+                                append("，已折 ${summary.foldedDuplicateCount} 条跨社区重复")
+                            }
+                        } else if (summary.foldedDuplicateCount > 0) {
+                            append("暂无独立新帖（折叠 ${summary.foldedDuplicateCount} 条重复）")
+                        } else {
+                            append("巡检完成，暂无新帖")
                         }
-                    } else if (summary.foldedDuplicateCount > 0) {
-                        append("暂无独立新帖（折叠 ${summary.foldedDuplicateCount} 条重复）")
-                    } else {
-                        append("巡检完成，暂无新帖")
                     }
+                    toast(msg)
+                    shouldOpenWatchSheet = true
+                } finally {
+                    // Clear watchSweepJob and busy UI before opening watch sheet so it isn't blocked as "still sweeping"
+                    dismissDiscordPopouts()
+                    binding.btnStopProgress.visibility = View.GONE
+                    setBusy(false)
+                    watchSweepJob = null
                 }
-                toast(msg)
-                openWatchSheet(initialTab = 0, initialCategory = categoryFilter)
+                if (shouldOpenWatchSheet && !isFinishing && !isDestroyed) {
+                    openWatchSheet(initialTab = 0, initialCategory = categoryFilter)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
