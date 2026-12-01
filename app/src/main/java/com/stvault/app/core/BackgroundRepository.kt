@@ -244,13 +244,46 @@ class BackgroundRepository private constructor(private val appContext: Context) 
     fun rename(id: String, newName: String): Boolean {
         val clean = newName.trim()
         if (clean.isEmpty()) return false
+        var oldFileName = ""
+        var newFileName = ""
         synchronized(lock) {
             val cur = bgMap[id] ?: return false
             val ext = cur.fileName.substringAfterLast('.', "png")
-            bgMap[id] = cur.copy(name = clean, fileName = "$clean.$ext")
+            oldFileName = cur.fileName
+            newFileName = "$clean.$ext"
+            if (cur.name == clean && cur.fileName == newFileName) return true
+            bgMap[id] = cur.copy(name = clean, fileName = newFileName)
         }
         saveIndex()
+        if (oldFileName.isNotBlank() && !oldFileName.equals(newFileName, ignoreCase = false)) {
+            try {
+                TavernBridgeManager.getInstance(appContext).queueBackgroundRename(oldFileName, newFileName)
+            } catch (_: Exception) {
+            }
+        }
         return true
+    }
+
+    /**
+     * Applies a rename coming from SillyTavern (matched by contentHash) without re-queuing back to Tavern.
+     * Returns Pair(oldName, newName) if renamed, or null if unchanged.
+     */
+    fun renameFromSync(id: String, incomingFileName: String): Pair<String, String>? {
+        val cleanFile = incomingFileName.trim().substringAfterLast('/')
+        if (cleanFile.isEmpty()) return null
+        val newStem = cleanFile.substringBeforeLast('.').trim().ifBlank { cleanFile }
+        var changed: Pair<String, String>? = null
+        synchronized(lock) {
+            val cur = bgMap[id] ?: return null
+            val ext = cleanFile.substringAfterLast('.', cur.fileName.substringAfterLast('.', "png"))
+            val targetFileName = if (cleanFile.contains('.')) cleanFile else "$newStem.$ext"
+            if (cur.name != newStem || cur.fileName != targetFileName) {
+                changed = cur.name to newStem
+                bgMap[id] = cur.copy(name = newStem, fileName = targetFileName)
+            }
+        }
+        if (changed != null) saveIndex()
+        return changed
     }
 
     fun setCategories(id: String, categories: List<String>) {

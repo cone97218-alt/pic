@@ -509,6 +509,60 @@
         }
     }
 
+    async function applyBackgroundRenamesInSt(pendingRenames) {
+        const list = asArray(pendingRenames);
+        if (list.length === 0) return [];
+        const acked = [];
+        try {
+            const headers = await getHeaders();
+            headers['Content-Type'] = 'application/json';
+            const existingBgs = new Set((await fetchStBackgrounds()).map(x => String(x)));
+            let renamedCount = 0;
+
+            for (const item of list) {
+                const oldFile = String(item && item.oldFile || '').trim();
+                const newFile = String(item && item.newFile || '').trim();
+                if (!oldFile || !newFile || oldFile === newFile) continue;
+
+                // If old file doesn't exist in ST, ack to clear queue (either already renamed or never pushed)
+                if (!existingBgs.has(oldFile)) {
+                    acked.push({ oldFile, newFile, ok: existingBgs.has(newFile) });
+                    continue;
+                }
+                if (existingBgs.has(newFile)) {
+                    acked.push({ oldFile, newFile, ok: false });
+                    continue;
+                }
+                try {
+                    const r = await mainFetch('/api/backgrounds/rename', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({ old_bg: oldFile, new_bg: newFile })
+                    });
+                    if (r.ok) {
+                        existingBgs.delete(oldFile);
+                        existingBgs.add(newFile);
+                        renamedCount++;
+                        acked.push({ oldFile, newFile, ok: true });
+                    }
+                } catch (_) {
+                }
+            }
+
+            if (renamedCount > 0) {
+                try {
+                    const bgModUrl = new URL('/scripts/backgrounds.js', mainWin.location.href).href;
+                    const bgMod = await import(bgModUrl);
+                    if (bgMod && typeof bgMod.getBackgrounds === 'function') {
+                        await bgMod.getBackgrounds();
+                    }
+                } catch (_) {}
+            }
+        } catch (_) {
+        }
+        return acked;
+    }
+
     async function syncThemeTagsBidirectional(silent) {
         if (!state.connected) return;
         try {
@@ -517,6 +571,22 @@
             payload.backgroundFolders = bgFolderState.bgFoldersByFile || {};
             const res = await callToolWithRetry('stvault_sync_theme_tags', payload);
             if (!res || !res.ok) return;
+
+            // Apply APP-side background renames -> SillyTavern native /api/backgrounds/rename first!
+            const pendingRenames = asArray(res.pendingBgRenames);
+            let renamedInSt = 0;
+            if (pendingRenames.length > 0) {
+                const acked = await applyBackgroundRenamesInSt(pendingRenames);
+                renamedInSt = acked.filter(x => x.ok).length;
+                if (acked.length > 0) {
+                    try {
+                        await callToolWithRetry('stvault_sync_theme_tags', { ackedBgRenames: acked });
+                    } catch (_) {}
+                }
+                if (renamedInSt > 0) {
+                    try { await syncInventory(); } catch (_) {}
+                }
+            }
 
             const vaultPaths = asArray(res.vaultTagPaths);
             const vaultThemeTags = asObject(res.vaultThemeTags) || {};
@@ -542,7 +612,8 @@
                 const aCat = res.addedCategoryPaths || 0;
                 const uBg = res.updatedBgBindings || 0;
                 const uFld = res.updatedBgFolders || 0;
-                log('联动同步完成：美化标签 ' + uApp + '（新分类 ' + aCat + '），背景绑定 ' + uBg + '，背景文件夹 ' + (uFld + assignedFoldersInSt));
+                const renameStr = renamedInSt > 0 ? ('，背景改名 ' + renamedInSt) : '';
+                log('联动同步完成：美化标签 ' + uApp + '（新分类 ' + aCat + '），背景绑定 ' + uBg + '，背景文件夹 ' + (uFld + assignedFoldersInSt) + renameStr);
             }
         } catch (e) {
             if (!silent) log('标签同步失败：' + (e && e.message ? e.message : String(e)));

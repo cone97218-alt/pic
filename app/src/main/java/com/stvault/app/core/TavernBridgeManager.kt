@@ -74,6 +74,9 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
     private val conflictDir = File(bridgeDir, "conflicts").apply { mkdirs() }
     private val inventoryFile = File(bridgeDir, "tavern_inventory.json")
     private val logsFile = File(bridgeDir, "sync_logs.json")
+    private val bgRenamesFile = File(bridgeDir, "pending_bg_renames.json")
+    // oldFileName -> newFileName (chained renames collapse automatically)
+    private val pendingBgRenames = LinkedHashMap<String, String>()
 
     private val installedThemes = HashSet<String>()
     private val installedChars = HashSet<String>()
@@ -122,7 +125,69 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
     init {
         loadInventory()
         loadLogs()
+        loadPendingBgRenames()
         publishState()
+    }
+
+    // ==================== BACKGROUND RENAME SYNC QUEUE (App -> 酒馆) ====================
+
+    fun queueBackgroundRename(oldFileName: String, newFileName: String) {
+        val oldClean = oldFileName.trim()
+        val newClean = newFileName.trim()
+        if (oldClean.isEmpty() || newClean.isEmpty() || oldClean == newClean) return
+        synchronized(lock) {
+            val existingOrigin = pendingBgRenames.entries.firstOrNull { it.value == oldClean }?.key
+            if (existingOrigin != null) {
+                if (existingOrigin == newClean) {
+                    pendingBgRenames.remove(existingOrigin)
+                } else {
+                    pendingBgRenames[existingOrigin] = newClean
+                }
+            } else {
+                pendingBgRenames[oldClean] = newClean
+            }
+            val oldNorm = normKey(oldClean)
+            val oldStemNorm = normKey(oldClean.substringBeforeLast('.'))
+            if (oldNorm in installedBgs || oldStemNorm in installedBgs) {
+                installedBgs.remove(oldNorm)
+                installedBgs.remove(oldStemNorm)
+                installedBgs.add(normKey(newClean))
+                installedBgs.add(normKey(newClean.substringBeforeLast('.')))
+            }
+        }
+        savePendingBgRenames()
+        publishState()
+    }
+
+    private fun loadPendingBgRenames() {
+        if (!bgRenamesFile.exists()) return
+        try {
+            val obj = JSONObject(bgRenamesFile.readText(Charsets.UTF_8))
+            synchronized(lock) {
+                pendingBgRenames.clear()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k, "").trim()
+                    if (k.isNotBlank() && v.isNotBlank() && k != v) {
+                        pendingBgRenames[k] = v
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun savePendingBgRenames() {
+        val json = synchronized(lock) {
+            val obj = JSONObject()
+            for ((k, v) in pendingBgRenames) obj.put(k, v)
+            obj.toString()
+        }
+        try {
+            bgRenamesFile.writeText(json, Charsets.UTF_8)
+        } catch (_: Exception) {
+        }
     }
 
     fun startServer(): Int {
@@ -362,6 +427,37 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
     fun syncThemeTagsWithCompanion(args: JSONObject): JSONObject {
         val vaultRepo = VaultRepository.getInstance(appContext)
         val catManager = CategoryManager.getInstance(appContext)
+
+        // Process acknowledged background renames executed on SillyTavern side
+        val ackedRenamesArr = args.optJSONArray("ackedBgRenames")
+        if (ackedRenamesArr != null && ackedRenamesArr.length() > 0) {
+            var changedQueue = false
+            for (i in 0 until ackedRenamesArr.length()) {
+                val o = ackedRenamesArr.optJSONObject(i) ?: continue
+                val oldF = o.optString("oldFile", "").trim()
+                val newF = o.optString("newFile", "").trim()
+                val renamedOk = o.optBoolean("ok", false)
+                if (oldF.isNotEmpty()) {
+                    synchronized(lock) {
+                        if (pendingBgRenames[oldF] == newF || newF.isEmpty()) {
+                            pendingBgRenames.remove(oldF)
+                            changedQueue = true
+                        }
+                    }
+                    if (renamedOk && newF.isNotEmpty()) {
+                        recordSyncLog(
+                            direction = "push_to_tavern",
+                            action = "pushed",
+                            module = "backgrounds",
+                            name = newF.substringBeforeLast('.'),
+                            summary = "已同步酒馆背景改名：「${oldF.substringBeforeLast('.')}」→「${newF.substringBeforeLast('.')}」"
+                        )
+                    }
+                }
+            }
+            if (changedQueue) savePendingBgRenames()
+        }
+
         val incomingPathsArr = args.optJSONArray("tagPaths")
         val incomingThemeTagsObj = args.optJSONObject("themeTags")
 
@@ -484,6 +580,13 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             }
         }
 
+        val pendingRenamesArr = JSONArray()
+        synchronized(lock) {
+            for ((oldF, newF) in pendingBgRenames) {
+                pendingRenamesArr.put(JSONObject().put("oldFile", oldF).put("newFile", newF))
+            }
+        }
+
         lastDiagLog = "标签联动完成：美化 $updatedThemesInApp · 绑定 $updatedBgBindings · 背景文件夹 $updatedBgFolders"
         return JSONObject().apply {
             put("ok", true)
@@ -495,6 +598,7 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             put("vaultBackgroundFolders", vaultBgFoldersObj)
             put("vaultTagPaths", JSONArray(allVaultPaths))
             put("vaultThemeTags", vaultThemeTagsObj)
+            put("pendingBgRenames", pendingRenamesArr)
         }
     }
 
@@ -977,6 +1081,20 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                     summary = "从 TT 酒馆拉取背景图入库"
                 )
                 return "imported"
+            }
+            // Same image by contentHash, but renamed in SillyTavern -> sync the new name to App!
+            if (isDup && rec != null) {
+                val renamed = bgRepo.renameFromSync(rec.id, fileName)
+                if (renamed != null) {
+                    recordSyncLog(
+                        direction = "pull_from_tavern",
+                        action = "overwritten",
+                        module = "backgrounds",
+                        name = renamed.second,
+                        summary = "从酒馆同步背景改名：「${renamed.first}」→「${renamed.second}」"
+                    )
+                    return "overwritten"
+                }
             }
             return "unchanged"
         }
