@@ -1312,11 +1312,10 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         val presets = libRepo.getAllPresets().sortedBy { it.name.lowercase() }
         if (presets.isNotEmpty()) {
             sb.append("## 预设 (${presets.size})\n\n")
-            sb.append("| 名称 | 分类 | 版本 | 文件 |\n| --- | --- | --- | --- |\n")
+            sb.append("| 名称 | 条目数 | 版本 | 文件 |\n| --- | --- | --- | --- |\n")
             for (p in presets) {
                 val path = "vault/presets/${p.presetFile}"
-                val cats = p.categories.joinToString(", ")
-                sb.append("| ${esc(p.name)} | ${esc(cats)} | ${esc(p.versionTag)} | [查看/下载](${encPath(path)}) |\n")
+                sb.append("| ${esc(p.name)} | ${p.promptCount} | ${esc(p.versionTag)} | [查看/下载](${encPath(path)}) |\n")
             }
             sb.append("\n")
         }
