@@ -550,6 +550,22 @@
             }
 
             if (renamedCount > 0) {
+                // 1. Update already-rendered background DOM nodes immediately (works even inside sandboxed iframes)
+                try {
+                    const renamedMap = new Map(acked.filter(x => x.ok).map(x => [x.oldFile, x.newFile]));
+                    const cards = mainDoc.querySelectorAll('.bg_example[bgfile]');
+                    cards.forEach(el => {
+                        const cur = el.getAttribute('bgfile');
+                        const next = cur && renamedMap.get(cur);
+                        if (!next) return;
+                        el.setAttribute('bgfile', next);
+                        el.setAttribute('title', next);
+                        const titleEl = el.querySelector('.BGSampleTitle');
+                        if (titleEl) titleEl.textContent = next.replace(/\.[^.]+$/, '');
+                    });
+                } catch (_) {}
+
+                // 2. Also ask SillyTavern's native backgrounds module to refresh its cache & list
                 try {
                     const bgModUrl = new URL('/scripts/backgrounds.js', mainWin.location.href).href;
                     const bgMod = await import(bgModUrl);
