@@ -37,6 +37,15 @@ data class PickerItem(
     val subtitle: String = ""
 )
 
+data class CategoryTreeNode(
+    val id: String,
+    val label: String,
+    val count: Int,
+    val depth: Int = 0,
+    val hasChildren: Boolean = false,
+    val isSpecial: Boolean = false
+)
+
 /**
  * Unified modern minimalist BottomSheet components replacing all clunky native AlertDialogs.
  */
@@ -473,6 +482,245 @@ object VaultSheets {
                     it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q)
                 })
                 adapter.notifyDataSetChanged()
+            }
+        })
+
+        sheet.show()
+    }
+
+    /**
+     * Collapsible multi-level category filter BottomSheet with item counts and persisted fold state.
+     */
+    fun categoryTreePicker(
+        ctx: Context,
+        title: String,
+        nodes: List<CategoryTreeNode>,
+        selectedId: String,
+        initialCollapsed: Set<String>,
+        searchHint: String = "搜索分类...",
+        headerAction: Pair<String, () -> Unit>? = null,
+        onCollapsedChanged: (Set<String>) -> Unit,
+        onPicked: (CategoryTreeNode) -> Unit
+    ) {
+        val (sheet, root) = createSheet(ctx)
+
+        val collapsed = initialCollapsed.toMutableSet()
+        val parentIds = nodes.filter { it.hasChildren && !it.isSpecial }.map { it.id }.toSet()
+        var searchQuery = ""
+        val visible = mutableListOf<CategoryTreeNode>()
+
+        fun isHiddenByAncestor(path: String): Boolean {
+            var idx = path.indexOf('/')
+            while (idx > 0) {
+                val ancestor = path.substring(0, idx)
+                if (ancestor in collapsed) return true
+                idx = path.indexOf('/', idx + 1)
+            }
+            return false
+        }
+
+        fun rebuildVisible() {
+            visible.clear()
+            if (searchQuery.isEmpty()) {
+                for (n in nodes) {
+                    if (n.isSpecial || !isHiddenByAncestor(n.id)) {
+                        visible.add(n)
+                    }
+                }
+            } else {
+                for (n in nodes) {
+                    if (n.label.lowercase().contains(searchQuery) ||
+                        (!n.isSpecial && n.id.lowercase().contains(searchQuery))
+                    ) {
+                        visible.add(n)
+                    }
+                }
+            }
+        }
+        rebuildVisible()
+
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(makeTitle(ctx, title), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        var btnToggleAll: TextView? = null
+        fun updateToggleAllLabel() {
+            val allCollapsed = parentIds.isNotEmpty() && parentIds.all { it in collapsed }
+            btnToggleAll?.text = if (allCollapsed) "全部展开" else "全部折叠"
+        }
+
+        lateinit var adapter: RecyclerView.Adapter<RecyclerView.ViewHolder>
+
+        if (parentIds.isNotEmpty()) {
+            btnToggleAll = TextView(ctx).apply {
+                setTextColor(col(ctx, R.color.text_muted))
+                textSize = 12f
+                setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), dp(ctx, 4))
+                setOnClickListener {
+                    val allCollapsed = parentIds.all { it in collapsed }
+                    if (allCollapsed) collapsed.removeAll(parentIds) else collapsed.addAll(parentIds)
+                    onCollapsedChanged(collapsed.toSet())
+                    updateToggleAllLabel()
+                    rebuildVisible()
+                    adapter.notifyDataSetChanged()
+                }
+            }
+            updateToggleAllLabel()
+            header.addView(btnToggleAll)
+        }
+
+        if (headerAction != null) {
+            header.addView(TextView(ctx).apply {
+                text = headerAction.first
+                setTextColor(col(ctx, R.color.text_primary))
+                textSize = 12.5f
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4))
+                setOnClickListener {
+                    sheet.dismiss()
+                    headerAction.second()
+                }
+            })
+        }
+        root.addView(header)
+
+        val etSearch = EditText(ctx).apply {
+            hint = searchHint
+            isSingleLine = true
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10))
+            setTextColor(col(ctx, R.color.text_primary))
+            setHintTextColor(col(ctx, R.color.text_muted))
+            textSize = 13.5f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 42)).apply {
+                topMargin = dp(ctx, 12)
+                bottomMargin = dp(ctx, 8)
+            }
+        }
+        root.addView(etSearch)
+
+        class TreeVH(
+            val row: LinearLayout,
+            val tvArrow: TextView,
+            val tvLabel: TextView,
+            val tvCount: TextView
+        ) : RecyclerView.ViewHolder(row)
+
+        val treeAdapter = object : RecyclerView.Adapter<TreeVH>() {
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TreeVH {
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    setPadding(dp(ctx, 8), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+                }
+                val tvArrow = TextView(ctx).apply {
+                    gravity = Gravity.CENTER
+                    textSize = 13f
+                    setTextColor(col(ctx, R.color.text_muted))
+                    layoutParams = LinearLayout.LayoutParams(dp(ctx, 30), dp(ctx, 30))
+                }
+                val tvLabel = TextView(ctx).apply {
+                    setTextColor(col(ctx, R.color.text_primary))
+                    textSize = 14f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = dp(ctx, 2)
+                    }
+                }
+                val tvCount = TextView(ctx).apply {
+                    setTextColor(col(ctx, R.color.text_muted))
+                    textSize = 12.5f
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginStart = dp(ctx, 6)
+                    }
+                }
+                row.addView(tvArrow)
+                row.addView(tvLabel)
+                row.addView(tvCount)
+                return TreeVH(row, tvArrow, tvLabel, tvCount)
+            }
+
+            override fun onBindViewHolder(holder: TreeVH, position: Int) {
+                val node = visible[position]
+                val isSelected = node.id == selectedId
+                val isSearching = searchQuery.isNotEmpty()
+
+                if (isSelected) holder.row.setBackgroundResource(R.drawable.bg_input) else holder.row.background = null
+
+                val indentDp = if (isSearching || node.isSpecial) 8 else 8 + node.depth * 18
+                holder.row.setPadding(dp(ctx, indentDp), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+
+                if (!isSearching && node.hasChildren && !node.isSpecial) {
+                    val isCollapsed = node.id in collapsed
+                    holder.tvArrow.visibility = View.VISIBLE
+                    holder.tvArrow.text = if (isCollapsed) "▸" else "▾"
+                    holder.tvArrow.setTextColor(col(ctx, R.color.text_primary))
+                    holder.tvArrow.setOnClickListener {
+                        if (node.id in collapsed) collapsed.remove(node.id) else collapsed.add(node.id)
+                        onCollapsedChanged(collapsed.toSet())
+                        updateToggleAllLabel()
+                        rebuildVisible()
+                        notifyDataSetChanged()
+                    }
+                } else if (!isSearching && !node.isSpecial && node.depth > 0) {
+                    holder.tvArrow.visibility = View.VISIBLE
+                    holder.tvArrow.text = "└"
+                    holder.tvArrow.setTextColor(col(ctx, R.color.text_muted))
+                    holder.tvArrow.setOnClickListener(null)
+                    holder.tvArrow.isClickable = false
+                } else {
+                    holder.tvArrow.visibility = if (node.isSpecial) View.GONE else View.INVISIBLE
+                    holder.tvArrow.text = ""
+                    holder.tvArrow.setOnClickListener(null)
+                    holder.tvArrow.isClickable = false
+                }
+
+                val displayLabel = if (isSearching && !node.isSpecial && node.id.contains('/')) node.id else node.label
+                holder.tvLabel.text = if (isSelected) "✓  $displayLabel" else displayLabel
+                holder.tvLabel.setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+
+                holder.tvCount.text = "(${node.count})"
+                holder.tvCount.setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+
+                holder.row.setOnClickListener {
+                    sheet.dismiss()
+                    onPicked(node)
+                }
+            }
+
+            override fun getItemCount(): Int = visible.size
+        }
+        @Suppress("UNCHECKED_CAST")
+        adapter = treeAdapter as RecyclerView.Adapter<RecyclerView.ViewHolder>
+
+        val maxListH = (ctx.resources.displayMetrics.heightPixels * 0.52f).toInt()
+        val rv = RecyclerView(ctx).apply {
+            layoutManager = LinearLayoutManager(ctx)
+            this.adapter = treeAdapter
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (nodes.size > 6) maxListH else ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        root.addView(rv)
+
+        etSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                searchQuery = s?.toString()?.trim()?.lowercase().orEmpty()
+                rebuildVisible()
+                treeAdapter.notifyDataSetChanged()
             }
         })
 

@@ -1352,8 +1352,12 @@ class VaultRepository private constructor(private val appContext: Context) {
         synchronized(lock) {
             var list = sourcesMap.values.asSequence()
             if (categoryFilter.isNotBlank()) {
-                list = list.filter { s ->
-                    s.categories.any { c -> c == categoryFilter || c.startsWith("$categoryFilter/") }
+                list = if (categoryFilter == CategoryManager.FILTER_UNCATEGORIZED) {
+                    list.filter { s -> s.categories.none { it.isNotBlank() } }
+                } else {
+                    list.filter { s ->
+                        s.categories.any { c -> c == categoryFilter || c.startsWith("$categoryFilter/") }
+                    }
                 }
             }
             if (q.isNotEmpty()) {

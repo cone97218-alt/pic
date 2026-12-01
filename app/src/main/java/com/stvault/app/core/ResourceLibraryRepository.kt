@@ -1009,8 +1009,12 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         val base = synchronized(lock) {
             var list = charactersMap.values.toList()
             if (categoryFilter.isNotBlank()) {
-                list = list.filter { c ->
-                    c.categories.any { cat -> cat == categoryFilter || cat.startsWith("$categoryFilter/") }
+                list = if (categoryFilter == CategoryManager.FILTER_UNCATEGORIZED) {
+                    list.filter { c -> c.categories.none { it.isNotBlank() } }
+                } else {
+                    list.filter { c ->
+                        c.categories.any { cat -> cat == categoryFilter || cat.startsWith("$categoryFilter/") }
+                    }
                 }
             }
             list = when (filter) {

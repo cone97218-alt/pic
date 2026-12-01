@@ -1302,14 +1302,14 @@ class MainActivity : AppCompatActivity() {
             binding.btnImportInVault.visibility = View.VISIBLE
             binding.btnImportInVault.text = "+ 添加"
             binding.btnThemeCatFilter.visibility = View.VISIBLE
-            binding.btnThemeCatFilter.text = if (activeBgCategory.isEmpty()) "分类 ▾" else "${activeBgCategory.substringAfterLast('/')} ▾"
+            binding.btnThemeCatFilter.text = catManager.formatFilterButtonLabel(activeBgCategory)
             binding.btnThemeBatch.visibility = View.VISIBLE
             if (batchMode) exitBatchMode()
         } else if (vaultSearchModeSources) {
             binding.btnImportInVault.visibility = View.VISIBLE
             binding.btnImportInVault.text = "+ 添加"
             binding.btnThemeCatFilter.visibility = View.VISIBLE
-            binding.btnThemeCatFilter.text = if (activeThemeCategory.isEmpty()) "分类 ▾" else "${activeThemeCategory.substringAfterLast('/')} ▾"
+            binding.btnThemeCatFilter.text = catManager.formatFilterButtonLabel(activeThemeCategory)
             binding.btnThemeBatch.visibility = View.VISIBLE
             if (batchMode) exitBatchMode()
         } else {
@@ -1358,21 +1358,21 @@ class MainActivity : AppCompatActivity() {
         binding.wsCharacters.btnCharCatFilter.setOnClickListener {
             showCategoryFilterPicker(CategoryManager.SCOPE_CHARACTERS, activeCharCategory) { picked ->
                 activeCharCategory = picked
-                binding.wsCharacters.btnCharCatFilter.text = if (picked.isEmpty()) "分类 ▾" else "${picked.substringAfterLast('/')} ▾"
+                binding.wsCharacters.btnCharCatFilter.text = catManager.formatFilterButtonLabel(picked)
                 refreshCharactersList()
             }
         }
         binding.wsWorldBooks.btnWbCatFilter.setOnClickListener {
             showCategoryFilterPicker(CategoryManager.SCOPE_WORLDBOOKS, activeWbCategory) { picked ->
                 activeWbCategory = picked
-                binding.wsWorldBooks.btnWbCatFilter.text = if (picked.isEmpty()) "分类 ▾" else "${picked.substringAfterLast('/')} ▾"
+                binding.wsWorldBooks.btnWbCatFilter.text = catManager.formatFilterButtonLabel(picked)
                 refreshWorldBooksList()
             }
         }
         binding.wsComponents.btnCompCatFilter.setOnClickListener {
             showCategoryFilterPicker(CategoryManager.SCOPE_COMPONENTS, activeCompCategory) { picked ->
                 activeCompCategory = picked
-                binding.wsComponents.btnCompCatFilter.text = if (picked.isEmpty()) "分类 ▾" else "${picked.substringAfterLast('/')} ▾"
+                binding.wsComponents.btnCompCatFilter.text = catManager.formatFilterButtonLabel(picked)
                 refreshComponentsList()
             }
         }
@@ -1380,13 +1380,13 @@ class MainActivity : AppCompatActivity() {
             if (vaultModeBgs) {
                 showCategoryFilterPicker(CategoryManager.SCOPE_BACKGROUNDS, activeBgCategory) { picked ->
                     activeBgCategory = picked
-                    binding.btnThemeCatFilter.text = if (picked.isEmpty()) "分类 ▾" else "${picked.substringAfterLast('/')} ▾"
+                    binding.btnThemeCatFilter.text = catManager.formatFilterButtonLabel(picked)
                     refreshVaultList()
                 }
             } else {
                 showCategoryFilterPicker(CategoryManager.SCOPE_THEMES, activeThemeCategory) { picked ->
                     activeThemeCategory = picked
-                    binding.btnThemeCatFilter.text = if (picked.isEmpty()) "分类 ▾" else "${picked.substringAfterLast('/')} ▾"
+                    binding.btnThemeCatFilter.text = catManager.formatFilterButtonLabel(picked)
                     refreshVaultList()
                 }
             }
@@ -2671,20 +2671,55 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun getAllItemCategoriesForScope(scope: String): List<List<String>> = when (scope) {
+        CategoryManager.SCOPE_THEMES -> repo.searchSources("").map { it.categories }
+        CategoryManager.SCOPE_BACKGROUNDS -> bgRepo.getAll().map { it.categories }
+        CategoryManager.SCOPE_CHARACTERS -> libRepo.getAllCharacters().map { it.categories }
+        CategoryManager.SCOPE_WORLDBOOKS -> libRepo.getAllWorldBooks().map { it.categories }
+        CategoryManager.SCOPE_COMPONENTS -> libRepo.getAllComponents().map { it.categories }
+        else -> emptyList()
+    }
+
     private fun showCategoryFilterPicker(scope: String, current: String, onPicked: (String) -> Unit) {
         val cats = catManager.getCategories(scope)
-        val items = mutableListOf(PickerItem("", "全部分类"))
+        val allItemCats = getAllItemCategoriesForScope(scope)
+        val totalCount = allItemCats.size
+        val uncategorizedCount = allItemCats.count { list -> list.none { it.isNotBlank() } }
+
+        val nodes = mutableListOf(
+            CategoryTreeNode(id = "", label = "全部分类", count = totalCount, isSpecial = true),
+            CategoryTreeNode(id = CategoryManager.FILTER_UNCATEGORIZED, label = "未分类", count = uncategorizedCount, isSpecial = true)
+        )
         for (c in cats) {
-            items.add(PickerItem(c, catManager.formatIndentedLabel(c)))
+            val prefix = "$c/"
+            val hasChildren = cats.any { it.startsWith(prefix) }
+            val count = allItemCats.count { itemCats -> itemCats.any { it == c || it.startsWith(prefix) } }
+            val depth = c.count { it == '/' }
+            val leaf = c.substringAfterLast('/')
+            nodes.add(
+                CategoryTreeNode(
+                    id = c,
+                    label = leaf,
+                    count = count,
+                    depth = depth,
+                    hasChildren = hasChildren,
+                    isSpecial = false
+                )
+            )
         }
-        VaultSheets.searchablePicker(
+        val savedCollapsed = catManager.getCollapsedPaths(scope)
+        VaultSheets.categoryTreePicker(
             ctx = this,
             title = "按分类筛选",
-            items = items,
+            nodes = nodes,
             selectedId = current,
+            initialCollapsed = savedCollapsed,
             searchHint = "搜索分类...",
             headerAction = "管理分类" to {
                 showInlineCategoryManager(scope, current, onPicked)
+            },
+            onCollapsedChanged = { updated ->
+                catManager.saveCollapsedPaths(scope, updated)
             }
         ) { picked ->
             onPicked(picked.id)

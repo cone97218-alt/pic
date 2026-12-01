@@ -11,6 +11,7 @@ import java.io.File
  */
 class CategoryManager private constructor(context: Context) {
 
+    private val appContext = context.applicationContext
     private val lock = Any()
     private val file = File(VaultRepository.getInstance(context).getVaultRootDir(), "categories.json")
     private val scopeMap = LinkedHashMap<String, MutableList<String>>()
@@ -169,12 +170,35 @@ class CategoryManager private constructor(context: Context) {
 
     /**
      * Hierarchical match: selecting "古风" matches items tagged with "古风", "古风/仙侠", "古风/仙侠/师尊".
+     * Selecting [FILTER_UNCATEGORIZED] matches items with no non-blank category tags.
      */
     fun matchesFilter(itemCategories: List<String>, selectedFilter: String): Boolean {
         if (selectedFilter.isBlank()) return true
+        if (selectedFilter == FILTER_UNCATEGORIZED) {
+            return itemCategories.none { it.isNotBlank() }
+        }
         return itemCategories.any { cat ->
             cat == selectedFilter || cat.startsWith("$selectedFilter/")
         }
+    }
+
+    fun formatFilterButtonLabel(selectedFilter: String): String = when {
+        selectedFilter.isBlank() -> "分类 ▾"
+        selectedFilter == FILTER_UNCATEGORIZED -> "未分类 ▾"
+        else -> "${selectedFilter.substringAfterLast('/')} ▾"
+    }
+
+    fun getCollapsedPaths(scope: String): MutableSet<String> {
+        val raw = appContext.getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
+            .getString("cat_collapsed_$scope", "").orEmpty()
+        return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+    }
+
+    fun saveCollapsedPaths(scope: String, collapsed: Set<String>) {
+        appContext.getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("cat_collapsed_$scope", collapsed.sorted().joinToString("\n"))
+            .apply()
     }
 
     fun formatIndentedLabel(path: String): String {
@@ -188,6 +212,7 @@ class CategoryManager private constructor(context: Context) {
     }
 
     companion object {
+        const val FILTER_UNCATEGORIZED = "__UNCATEGORIZED__"
         const val SCOPE_THEMES = "themes"
         const val SCOPE_CHARACTERS = "characters"
         const val SCOPE_WORLDBOOKS = "worldbooks"
