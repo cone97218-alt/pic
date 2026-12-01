@@ -603,9 +603,10 @@ object VaultSheets {
 
         class TreeVH(
             val row: LinearLayout,
-            val tvArrow: TextView,
+            val tvBranch: TextView,
             val tvLabel: TextView,
-            val tvCount: TextView
+            val tvCount: TextView,
+            val tvArrow: TextView
         ) : RecyclerView.ViewHolder(row)
 
         val treeAdapter = object : RecyclerView.Adapter<TreeVH>() {
@@ -617,22 +618,26 @@ object VaultSheets {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     )
-                    setPadding(dp(ctx, 8), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+                    setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
                 }
-                val tvArrow = TextView(ctx).apply {
-                    gravity = Gravity.CENTER
-                    textSize = 13f
+                val tvBranch = TextView(ctx).apply {
+                    text = "└"
+                    gravity = Gravity.CENTER_VERTICAL
+                    textSize = 12.5f
                     setTextColor(col(ctx, R.color.text_muted))
-                    layoutParams = LinearLayout.LayoutParams(dp(ctx, 30), dp(ctx, 30))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = dp(ctx, 6)
+                    }
                 }
                 val tvLabel = TextView(ctx).apply {
                     setTextColor(col(ctx, R.color.text_primary))
                     textSize = 14f
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginStart = dp(ctx, 2)
-                    }
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
                 val tvCount = TextView(ctx).apply {
                     setTextColor(col(ctx, R.color.text_muted))
@@ -644,21 +649,34 @@ object VaultSheets {
                         marginStart = dp(ctx, 6)
                     }
                 }
-                row.addView(tvArrow)
+                val tvArrow = TextView(ctx).apply {
+                    gravity = Gravity.CENTER
+                    textSize = 13f
+                    setTextColor(col(ctx, R.color.text_primary))
+                    layoutParams = LinearLayout.LayoutParams(dp(ctx, 32), dp(ctx, 32)).apply {
+                        marginStart = dp(ctx, 4)
+                    }
+                }
+                row.addView(tvBranch)
                 row.addView(tvLabel)
                 row.addView(tvCount)
-                return TreeVH(row, tvArrow, tvLabel, tvCount)
+                row.addView(tvArrow)
+                return TreeVH(row, tvBranch, tvLabel, tvCount, tvArrow)
             }
 
             override fun onBindViewHolder(holder: TreeVH, position: Int) {
                 val node = visible[position]
                 val isSelected = node.id == selectedId
                 val isSearching = searchQuery.isNotEmpty()
+                val showArrowColumn = !isSearching && parentIds.isNotEmpty()
 
                 if (isSelected) holder.row.setBackgroundResource(R.drawable.bg_input) else holder.row.background = null
 
-                val indentDp = if (isSearching || node.isSpecial) 8 else 8 + node.depth * 18
-                holder.row.setPadding(dp(ctx, indentDp), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+                val indentDp = if (isSearching || node.isSpecial) 12 else 12 + node.depth * 18
+                val endPadDp = if (showArrowColumn) 4 else 12
+                holder.row.setPadding(dp(ctx, indentDp), dp(ctx, 10), dp(ctx, endPadDp), dp(ctx, 10))
+
+                holder.tvBranch.visibility = if (!isSearching && !node.isSpecial && node.depth > 0) View.VISIBLE else View.GONE
 
                 if (!isSearching && node.hasChildren && !node.isSpecial) {
                     val isCollapsed = node.id in collapsed
@@ -672,14 +690,8 @@ object VaultSheets {
                         rebuildVisible()
                         notifyDataSetChanged()
                     }
-                } else if (!isSearching && !node.isSpecial && node.depth > 0) {
-                    holder.tvArrow.visibility = View.VISIBLE
-                    holder.tvArrow.text = "└"
-                    holder.tvArrow.setTextColor(col(ctx, R.color.text_muted))
-                    holder.tvArrow.setOnClickListener(null)
-                    holder.tvArrow.isClickable = false
                 } else {
-                    holder.tvArrow.visibility = if (node.isSpecial) View.GONE else View.INVISIBLE
+                    holder.tvArrow.visibility = if (showArrowColumn) View.INVISIBLE else View.GONE
                     holder.tvArrow.text = ""
                     holder.tvArrow.setOnClickListener(null)
                     holder.tvArrow.isClickable = false
