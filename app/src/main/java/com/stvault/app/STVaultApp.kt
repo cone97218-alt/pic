@@ -20,6 +20,7 @@ class STVaultApp : Application() {
             CloudBackupWorker.applySchedule(this)
         } catch (_: Exception) {
         }
+        com.stvault.app.ui.StWebViewSandbox.warmupEngineOnIdle(this)
     }
 
     override fun onTrimMemory(level: Int) {

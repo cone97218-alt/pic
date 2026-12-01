@@ -792,26 +792,13 @@ class ComponentPreviewActivity : AppCompatActivity() {
             } else {
                 customCss = trimmed
             }
-            val asyncLinks = StringBuilder()
-            val importRe = Regex(
-                """@import\s+(?:url\(\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^)\s]+))\s*\)|"(https?://[^"]+)"|'(https?://[^']+)')[^;\r\n]*;?""",
-                RegexOption.IGNORE_CASE
-            )
-            val nonBlocking = importRe.replace(customCss) { m ->
-                val importUrl = (1..5).firstNotNullOfOrNull { idx ->
-                    m.groupValues.getOrNull(idx)?.takeIf { it.isNotEmpty() }
-                }.orEmpty()
-                if (importUrl.isNotEmpty() && !vaultRepo.isKnownDeadUrl(importUrl)) {
-                    asyncLinks.append("""<link rel="stylesheet" href="${escapeHtml(importUrl)}" media="print" onload="this.media='all'">""" + "\n")
-                }
-                ""
-            }.replace("</style>", "<\\/style>", ignoreCase = true)
+            val (nonBlocking, asyncLinksStr) = StWebViewSandbox.extractNonBlockingCssImports(customCss, vaultRepo)
 
             val bundle = GreetingThemeBundle(
                 rootVars = rootVars.toString(),
                 customCss = nonBlocking,
                 bodyClassAttr = bodyClasses.joinToString(" "),
-                asyncLinks = asyncLinks.toString()
+                asyncLinks = asyncLinksStr
             )
             cachedThemeBundlePair = themeId to bundle
             bundle

@@ -822,26 +822,8 @@ class ThemePreviewActivity : AppCompatActivity() {
             customCss = rawText
         }
 
-        // Move render-blocking @import url(...) out of <style> into non-blocking async <link> tags!
-        // Match full quoted/parenthesized URLs so semicolons inside Google Fonts CSS2 URLs (e.g. wght@400;500;600) are preserved intact.
-        val asyncLinks = StringBuilder()
-        val importRe = Regex(
-            """@import\s+(?:url\(\s*(?:"(https?://[^"]+)"|'(https?://[^']+)'|(https?://[^)\s]+))\s*\)|"(https?://[^"]+)"|'(https?://[^']+)')[^;\r\n]*;?""",
-            RegexOption.IGNORE_CASE
-        )
-        val nonBlockingCss = importRe.replace(customCss) { m ->
-            val importUrl = (1..5).firstNotNullOfOrNull { idx ->
-                m.groupValues.getOrNull(idx)?.takeIf { it.isNotEmpty() }
-            }.orEmpty()
-            if (importUrl.isNotEmpty() && !repo.isKnownDeadUrl(importUrl)) {
-                asyncLinks.append(
-                    """<link rel="stylesheet" href="${escHtml(importUrl)}" media="print" onload="this.media='all'">""" + "\n"
-                )
-            }
-            ""
-        }
-
-        val safeCustomCss = nonBlockingCss.replace("</style>", "<\\/style>", ignoreCase = true)
+        val (safeCustomCss, asyncLinksStr) = StWebViewSandbox.extractNonBlockingCssImports(customCss, repo)
+        val asyncLinks = StringBuilder(asyncLinksStr)
         val bodyClassAttr = bodyClasses.joinToString(" ")
 
         val stamp = System.currentTimeMillis()

@@ -21,8 +21,9 @@ class UrlsAdapter(
     private var items: List<UrlRecord> = emptyList()
 
     fun submitList(list: List<UrlRecord>) {
+        val old = items
         items = list
-        notifyDataSetChanged()
+        AdapterDiffUtils.dispatchDiff(this, old, list) { it.url }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {

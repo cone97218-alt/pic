@@ -2024,30 +2024,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val workspaceRefreshJobs = HashMap<String, kotlinx.coroutines.Job>()
+
+    private fun launchLatestRefresh(key: String, block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
+        workspaceRefreshJobs[key]?.cancel()
+        workspaceRefreshJobs[key] = lifecycleScope.launch(block = block)
+    }
+
     private fun refreshVaultList() {
         val q = binding.etSearch.text?.toString().orEmpty()
-        lifecycleScope.launch {
+        launchLatestRefresh("vault") {
             if (vaultModeBgs) {
-                val bgs = withContext(Dispatchers.IO) {
-                    val bridge = com.stvault.app.core.TavernBridgeManager.getInstance(this@MainActivity)
-                    bgRepo.getAll(q, activeBgCategory, catManager).filter { rec ->
-                        when (activeBgFilter) {
-                            "bound" -> bgRepo.countThemesBoundTo(rec.id) > 0
-                            "unbound" -> bgRepo.countThemesBoundTo(rec.id) == 0
-                            "installed" -> bridge.isBackgroundInstalled(rec.name, rec.fileName)
-                            "not_installed" -> !bridge.isBackgroundInstalled(rec.name, rec.fileName)
-                            else -> true
-                        }
-                    }
+                val bgs = withContext(Dispatchers.Default) {
+                    com.stvault.app.core.VaultQueryEngine.queryBackgrounds(
+                        this@MainActivity, bgRepo, catManager, q, activeBgCategory, activeBgFilter
+                    )
                 }
                 bgGridAdapter.submitList(bgs)
                 binding.tvVaultCount.text = "共 ${bgs.size} 张背景"
-                return@launch
+                return@launchLatestRefresh
             }
             if (vaultSearchModeSources) {
                 val groupVars = prefs.getBoolean("group_theme_variants", true)
-                val list = withContext(Dispatchers.IO) {
-                    repo.searchSourceRows(q, activeSourceFilter, activeThemeCategory, groupVars, activeThemeSort)
+                val list = withContext(Dispatchers.Default) {
+                    com.stvault.app.core.VaultQueryEngine.queryThemes(
+                        repo, q, activeSourceFilter, activeThemeCategory, groupVars, activeThemeSort
+                    )
                 }
                 sourcesAdapter.submitList(list)
                 val totalExpanded = list.sumOf { it.variantCount }
@@ -2057,7 +2059,9 @@ class MainActivity : AppCompatActivity() {
                     "共 ${list.size} 个美化"
                 }
             } else {
-                val list = withContext(Dispatchers.IO) { repo.searchUrls(q, activeUrlFilter) }
+                val list = withContext(Dispatchers.Default) {
+                    com.stvault.app.core.VaultQueryEngine.queryUrls(repo, q, activeUrlFilter)
+                }
                 urlsAdapter.submitList(list)
                 binding.tvVaultCount.text = "共 ${list.size} 张图床"
             }
@@ -2530,24 +2534,11 @@ class MainActivity : AppCompatActivity() {
     private fun refreshCharactersList() {
         val q = binding.wsCharacters.etCharSearch.text?.toString().orEmpty()
         val groupVersions = prefs.getBoolean("group_versions", true)
-        lifecycleScope.launch {
-            val (grouped, totalRaw, pendingCount) = withContext(Dispatchers.IO) {
-                val chars = libRepo.searchCharacters(q, if (activeCharFilter == "multi_version") "all" else activeCharFilter, activeCharCategory)
-                val rawG = VersionGrouper.groupBySeries(
-                    chars, groupVersions, { it.seriesKey }, { it.addedAt }, { it.id },
-                    { key -> VersionGrouper.getPreferredVersion(this@MainActivity, ResourceDetailActivity.TYPE_CHARACTER, key) }
+        launchLatestRefresh("characters") {
+            val (grouped, totalRaw) = withContext(Dispatchers.Default) {
+                com.stvault.app.core.VaultQueryEngine.queryCharacters(
+                    this@MainActivity, libRepo, q, activeCharFilter, activeCharCategory, groupVersions, activeCharSort
                 )
-                val filtered = if (activeCharFilter == "multi_version") rawG.filter { it.versionCount > 1 } else rawG
-                val g = sortGroupedItems(
-                    filtered,
-                    activeCharSort,
-                    getDisplayName = { if (it.versionCount > 1) it.primary.seriesName.ifBlank { it.primary.name } else it.primary.name },
-                    getTime = { it.addedAt },
-                    getMetric = { it.fileSize }
-                )
-                val urls = libRepo.getAllCharacterUrls()
-                val counts = repo.getCountsForUrls(urls)
-                Triple(g, chars.size, counts.third)
             }
             charactersAdapter.submitList(grouped)
             binding.wsCharacters.tvCharCount.text =
@@ -2591,25 +2582,11 @@ class MainActivity : AppCompatActivity() {
     private fun refreshWorldBooksList() {
         val q = binding.wsWorldBooks.etWbSearch.text?.toString().orEmpty()
         val groupVersions = prefs.getBoolean("group_versions", true)
-        lifecycleScope.launch {
-            val (grouped, totalRaw, pendingCount) = withContext(Dispatchers.IO) {
-                val baseFilter = if (activeWbFilter == "multi_version") "all" else activeWbFilter
-                val books = libRepo.searchWorldBooks(q, baseFilter, activeWbCategory)
-                val rawG = VersionGrouper.groupBySeries(
-                    books, groupVersions, { it.seriesKey }, { it.addedAt }, { it.id },
-                    { key -> VersionGrouper.getPreferredVersion(this@MainActivity, ResourceDetailActivity.TYPE_WORLDBOOK, key) }
+        launchLatestRefresh("worldbooks") {
+            val (grouped, totalRaw) = withContext(Dispatchers.Default) {
+                com.stvault.app.core.VaultQueryEngine.queryWorldBooks(
+                    this@MainActivity, libRepo, q, activeWbFilter, activeWbCategory, groupVersions, activeWbSort
                 )
-                val filtered = if (activeWbFilter == "multi_version") rawG.filter { it.versionCount > 1 } else rawG
-                val g = sortGroupedItems(
-                    filtered,
-                    activeWbSort,
-                    getDisplayName = { if (it.versionCount > 1) it.primary.seriesName.ifBlank { it.primary.name } else it.primary.name },
-                    getTime = { it.addedAt },
-                    getMetric = { it.entryCount.toLong() }
-                )
-                val urls = libRepo.getAllWorldBookUrls()
-                val counts = repo.getCountsForUrls(urls)
-                Triple(g, books.size, counts.third)
             }
             worldBooksAdapter.submitList(grouped)
             binding.wsWorldBooks.tvWbCount.text =
@@ -2636,21 +2613,11 @@ class MainActivity : AppCompatActivity() {
     private fun refreshPresetsList() {
         val q = binding.wsPresets.etPresetSearch.text?.toString().orEmpty()
         val groupVersions = prefs.getBoolean("group_versions", true)
-        lifecycleScope.launch {
-            val (groupedPresets, totalRaw) = withContext(Dispatchers.IO) {
-                val p = libRepo.searchPresets(q)
-                val rawGp = VersionGrouper.groupBySeries(
-                    p, groupVersions, { it.seriesKey }, { it.addedAt }, { it.id },
-                    { key -> VersionGrouper.getPreferredVersion(this@MainActivity, ResourceDetailActivity.TYPE_PRESET, key) }
+        launchLatestRefresh("presets") {
+            val (groupedPresets, totalRaw) = withContext(Dispatchers.Default) {
+                com.stvault.app.core.VaultQueryEngine.queryPresets(
+                    this@MainActivity, libRepo, q, groupVersions, activePresetSort
                 )
-                val gp = sortGroupedItems(
-                    rawGp,
-                    activePresetSort,
-                    getDisplayName = { if (it.versionCount > 1) it.primary.seriesName.ifBlank { it.primary.name } else it.primary.name },
-                    getTime = { it.addedAt },
-                    getMetric = { it.promptCount.toLong() }
-                )
-                gp to p.size
             }
             presetsAdapter.submitList(groupedPresets)
             binding.wsPresets.tvPresetCount.text =
@@ -2677,14 +2644,11 @@ class MainActivity : AppCompatActivity() {
     private fun refreshComponentsList() {
         val q = binding.wsComponents.etCompSearch.text?.toString().orEmpty()
         val groupVersions = prefs.getBoolean("group_versions", true)
-        lifecycleScope.launch {
-            val (grouped, totalRaw) = withContext(Dispatchers.IO) {
-                val list = libRepo.searchComponents(q, activeCompFilter, activeCompCategory, catManager)
-                val g = VersionGrouper.groupBySeries(
-                    list, groupVersions, { it.seriesKey }, { it.addedAt }, { it.id },
-                    { key -> VersionGrouper.getPreferredVersion(this@MainActivity, "component", key) }
+        launchLatestRefresh("components") {
+            val (grouped, totalRaw) = withContext(Dispatchers.Default) {
+                com.stvault.app.core.VaultQueryEngine.queryComponents(
+                    this@MainActivity, libRepo, catManager, q, activeCompFilter, activeCompCategory, groupVersions
                 )
-                g to list.size
             }
             componentsAdapter.submitList(grouped)
             binding.wsComponents.tvCompCount.text =

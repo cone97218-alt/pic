@@ -36,6 +36,17 @@ class BackgroundRepository private constructor(private val appContext: Context) 
     private val bgMap = LinkedHashMap<String, BackgroundRecord>()
     // sourceId -> ordered list of bgIds (first = default preview background)
     private val themeBindings = LinkedHashMap<String, MutableList<String>>()
+    // O(1) reverse bind-count index: bgId -> number of themes bound to this background
+    private val bgBindCounts = HashMap<String, Int>()
+
+    private fun rebuildBindCountsLocked() {
+        bgBindCounts.clear()
+        for (list in themeBindings.values) {
+            for (bgId in list) {
+                bgBindCounts[bgId] = (bgBindCounts[bgId] ?: 0) + 1
+            }
+        }
+    }
 
     init {
         rootDir.mkdirs()
@@ -110,6 +121,7 @@ class BackgroundRepository private constructor(private val appContext: Context) 
                 } catch (_: Exception) {
                 }
             }
+            rebuildBindCountsLocked()
         }
     }
 
@@ -137,6 +149,7 @@ class BackgroundRepository private constructor(private val appContext: Context) 
     }
 
     private fun saveBindings() {
+        synchronized(lock) { rebuildBindCountsLocked() }
         AsyncDiskWriter.schedule("bg_bindings", bindingsFile) {
             synchronized(lock) {
                 val obj = JSONObject()
@@ -470,7 +483,7 @@ class BackgroundRepository private constructor(private val appContext: Context) 
     }
 
     fun countThemesBoundTo(bgId: String): Int = synchronized(lock) {
-        themeBindings.values.count { bgId in it }
+        bgBindCounts[bgId] ?: 0
     }
 
     /** Returns { themeName -> defaultBgFileName } for syncing with st-theme-companion. */
