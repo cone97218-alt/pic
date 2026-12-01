@@ -91,21 +91,66 @@ class TavernBridgeActivity : AppCompatActivity() {
             }
         }
 
-        val sameNameAsVersion = prefs.getBoolean("bridge_same_name_as_version", false)
-        binding.swBridgeSameNameVersion.isChecked = sameNameAsVersion
-        binding.tvSameNameModeHint.text = if (sameNameAsVersion) {
-            "开启时，酒馆同名改动保留原版并归为新版本"
-        } else {
-            "关闭时，酒馆同名改动直接覆盖原版"
-        }
-        binding.swBridgeSameNameVersion.setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putBoolean("bridge_same_name_as_version", checked).apply()
-            binding.tvSameNameModeHint.text = if (checked) {
-                "开启时，酒馆同名改动保留原版并归为新版本"
-            } else {
-                "关闭时，酒馆同名改动直接覆盖原版"
+        val moduleChips = listOf(
+            Triple("presets", "预设", binding.chipSameNamePresets),
+            Triple("worldbooks", "世界书", binding.chipSameNameWorldBooks),
+            Triple("characters", "角色卡", binding.chipSameNameChars),
+            Triple("themes", "美化", binding.chipSameNameThemes)
+        )
+        var updatingSameNameUi = false
+        fun refreshSameNameUi() {
+            updatingSameNameUi = true
+            val enabledLabels = mutableListOf<String>()
+            val primaryColor = ContextCompat.getColor(this, R.color.text_primary)
+            val mutedColor = ContextCompat.getColor(this, R.color.text_muted)
+            for ((mod, label, chip) in moduleChips) {
+                val on = bridge.isSameNameAsVersionEnabled(mod)
+                if (on) enabledLabels.add(label)
+                chip.text = if (on) "✓ $label" else label
+                chip.setTextColor(if (on) primaryColor else mutedColor)
+                chip.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                chip.alpha = if (on) 1.0f else 0.72f
             }
-            toast(if (checked) "已切换：酒馆同名改动归为新版本" else "已切换：酒馆同名改动直接覆盖原版")
+            binding.swBridgeSameNameVersion.isChecked = enabledLabels.isNotEmpty()
+            binding.tvSameNameModeHint.text = if (enabledLabels.isEmpty()) {
+                "关闭时，酒馆同名改动直接覆盖原版"
+            } else {
+                "已对 ${enabledLabels.joinToString("、")} 生效（其余直接覆盖）"
+            }
+            updatingSameNameUi = false
+        }
+        refreshSameNameUi()
+
+        for ((mod, label, chip) in moduleChips) {
+            chip.setOnClickListener {
+                val key = TavernBridgeManager.sameNameVersionKeyForModule(mod) ?: return@setOnClickListener
+                val next = !bridge.isSameNameAsVersionEnabled(mod)
+                val ed = prefs.edit()
+                // Materialize all 4 keys once so toggling a single chip never inherits legacy global fallback unexpectedly
+                for ((m2, _, _) in moduleChips) {
+                    val k2 = TavernBridgeManager.sameNameVersionKeyForModule(m2) ?: continue
+                    val curVal = if (m2 == mod) next else bridge.isSameNameAsVersionEnabled(m2)
+                    ed.putBoolean(k2, curVal)
+                }
+                val anyOn = moduleChips.any { (m2, _, _) ->
+                    if (m2 == mod) next else bridge.isSameNameAsVersionEnabled(m2)
+                }
+                ed.putBoolean("bridge_same_name_as_version", anyOn).apply()
+                refreshSameNameUi()
+                toast(if (next) "$label：同名改动将归为新版本" else "$label：同名改动将直接覆盖")
+            }
+        }
+
+        binding.swBridgeSameNameVersion.setOnCheckedChangeListener { _, checked ->
+            if (updatingSameNameUi) return@setOnCheckedChangeListener
+            val ed = prefs.edit().putBoolean("bridge_same_name_as_version", checked)
+            for ((mod, _, _) in moduleChips) {
+                val k = TavernBridgeManager.sameNameVersionKeyForModule(mod) ?: continue
+                ed.putBoolean(k, checked)
+            }
+            ed.apply()
+            refreshSameNameUi()
+            toast(if (checked) "已全部开启：酒馆同名改动归为新版本" else "已全部关闭：酒馆同名改动直接覆盖原版")
         }
 
         binding.btnBridgeClose.setOnClickListener { finish() }

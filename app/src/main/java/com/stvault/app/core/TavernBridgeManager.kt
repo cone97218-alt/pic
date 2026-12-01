@@ -1162,9 +1162,7 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             }
 
             val diffText = firstDiffText
-            val saveAsNewVersion = appContext
-                .getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
-                .getBoolean("bridge_same_name_as_version", false)
+            val saveAsNewVersion = isSameNameAsVersionEnabled(module)
             val tagInfo = if (allIncomingTags.isNotEmpty()) " · 标签：${allIncomingTags.joinToString("、")}" else ""
 
             if (saveAsNewVersion) {
@@ -1179,11 +1177,22 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 )
                 if (newId != null) {
                     val existingIds = exactMatches.map { it.first }
-                    val nextStTag = computeNextStVersionTag(module, existingIds, vaultRepo, libRepo)
-                    val allIds = (existingIds + newId).distinct()
+                    val themeSeriesIds = if (module == "themes") {
+                        val orig = vaultRepo.getSourceById(exactMatch.first)
+                        if (orig != null && orig.seriesKey.isNotBlank()) {
+                            vaultRepo.getVariantsForTheme(orig.seriesKey).map { it.id }
+                        } else emptyList()
+                    } else emptyList()
+                    val poolIds = (themeSeriesIds + existingIds).distinct()
+                    val nextStTag = computeNextStVersionTag(module, poolIds, vaultRepo, libRepo)
+                    val allIds = (poolIds + newId).distinct()
                     if (allIds.size >= 2) {
                         when (module) {
-                            "themes" -> vaultRepo.mergeThemeSeries(allIds, exactMatch.second)
+                            "themes" -> {
+                                val targetSeriesName = vaultRepo.getSourceById(exactMatch.first)
+                                    ?.seriesName?.ifBlank { exactMatch.second } ?: exactMatch.second
+                                vaultRepo.mergeThemeSeries(allIds, targetSeriesName)
+                            }
                             "characters" -> libRepo.mergeCharacterVersions(allIds, exactMatch.second)
                             "worldbooks" -> libRepo.mergeWorldBookVersions(allIds, exactMatch.second)
                             "presets" -> libRepo.mergePresetVersions(allIds, exactMatch.second)
@@ -1389,14 +1398,13 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 val catManager = CategoryManager.getInstance(appContext)
                 val normCats = initialTags.map { catManager.normalizePath(it) }.filter { it.isNotEmpty() && it != "待整理" }.distinct()
                 for (p in normCats) catManager.addCategory(CategoryManager.SCOPE_THEMES, p)
-                vaultRepo.importRawThemeText(
+                vaultRepo.importRawThemeTextGetId(
                     rawText = String(bytes, Charsets.UTF_8),
                     fileName = fileName,
                     folderName = "酒馆同步",
                     deferSave = deferThemeSave,
                     initialCategories = normCats
                 )
-                null
             }
             "characters" -> libRepo.importCharacterFromBytes(bytes, fileName).first?.id
             "worldbooks" -> libRepo.importWorldBookFromText(String(bytes, Charsets.UTF_8), fileName).first?.id
@@ -1404,6 +1412,15 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             "components" -> libRepo.importComponentFromText(String(bytes, Charsets.UTF_8), fileName).first?.id
             else -> null
         }
+    }
+
+    fun isSameNameAsVersionEnabled(module: String): Boolean {
+        val p = appContext.getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
+        val key = sameNameVersionKeyForModule(module)
+        if (key != null && p.contains(key)) {
+            return p.getBoolean(key, false)
+        }
+        return p.getBoolean("bridge_same_name_as_version", false)
     }
 
     private fun updateInventoryFromJson(args: JSONObject) {
@@ -1485,6 +1502,19 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
     private fun installedPresetsCount(): Int = installedPresets.size
 
     companion object {
+        const val KEY_SAME_NAME_VER_PRESETS = "bridge_same_name_ver_presets"
+        const val KEY_SAME_NAME_VER_WORLDBOOKS = "bridge_same_name_ver_worldbooks"
+        const val KEY_SAME_NAME_VER_CHARACTERS = "bridge_same_name_ver_characters"
+        const val KEY_SAME_NAME_VER_THEMES = "bridge_same_name_ver_themes"
+
+        fun sameNameVersionKeyForModule(module: String): String? = when (module) {
+            "presets" -> KEY_SAME_NAME_VER_PRESETS
+            "worldbooks" -> KEY_SAME_NAME_VER_WORLDBOOKS
+            "characters" -> KEY_SAME_NAME_VER_CHARACTERS
+            "themes" -> KEY_SAME_NAME_VER_THEMES
+            else -> null
+        }
+
         @Volatile
         private var INSTANCE: TavernBridgeManager? = null
 

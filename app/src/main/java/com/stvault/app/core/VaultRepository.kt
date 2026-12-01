@@ -611,6 +611,37 @@ class VaultRepository private constructor(private val appContext: Context) {
     }
 
     /**
+     * Imports a single theme from raw text and returns the stored source record ID.
+     */
+    fun importRawThemeTextGetId(
+        rawText: String,
+        fileName: String,
+        folderName: String = "导入",
+        deferSave: Boolean = false,
+        initialCategories: List<String> = emptyList()
+    ): String? {
+        if (rawText.isBlank()) return null
+        val (urls, isJson) = UrlExtractor.extract(rawText)
+        val contentHash = sha256Short(rawText.trim().toByteArray(Charsets.UTF_8))
+        val id = synchronized(lock) {
+            registerSourceLocked(
+                name = fileName,
+                docUri = "",
+                urls = urls,
+                isJson = isJson,
+                contentHash = contentHash,
+                rawContent = rawText,
+                folderName = folderName,
+                allowEmptyUrls = true,
+                initialCategories = initialCategories
+            )
+            sourcesMap.values.firstOrNull { it.contentHash == contentHash }?.id ?: "th_$contentHash"
+        }
+        if (!deferSave) saveIndex()
+        return id
+    }
+
+    /**
      * Imports one or more user-selected theme files (JSON / CSS / TXT / HTML) directly via SAF.
      */
     fun importFileUris(uris: List<Uri>): ScanResult {

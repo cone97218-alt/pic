@@ -2,6 +2,18 @@ package com.stvault.app.core
 
 enum class DiffKind { ADDED, REMOVED, MODIFIED }
 
+enum class LineDiffOp { SAME, REMOVED, ADDED }
+
+data class InlineSegment(val text: String, val changed: Boolean)
+
+data class DiffLine(
+    val op: LineDiffOp,
+    val oldLineNo: Int?,
+    val newLineNo: Int?,
+    val text: String,
+    val inlineSegments: List<InlineSegment> = emptyList()
+)
+
 data class DiffEntry(
     val kind: DiffKind,
     val section: String,
@@ -392,5 +404,228 @@ object VersionDiffEngine {
             }
         }
         return DiffReport(added, mod, rem, entries)
+    }
+
+    /**
+     * Computes line-by-line + inline word/char diff for UI highlighting.
+     * Strips common prefix/suffix first to keep LCS fast even on large prompts.
+     */
+    fun computeDetailedLineDiff(oldText: String, newText: String): List<DiffLine> {
+        val oldLines = if (oldText.isEmpty()) emptyList() else oldText.replace("\r\n", "\n").split('\n')
+        val newLines = if (newText.isEmpty()) emptyList() else newText.replace("\r\n", "\n").split('\n')
+
+        var prefix = 0
+        val minLen = minOf(oldLines.size, newLines.size)
+        while (prefix < minLen && oldLines[prefix] == newLines[prefix]) {
+            prefix++
+        }
+        var suffix = 0
+        while (suffix < (minLen - prefix) &&
+            oldLines[oldLines.size - 1 - suffix] == newLines[newLines.size - 1 - suffix]
+        ) {
+            suffix++
+        }
+
+        val raw = mutableListOf<DiffLine>()
+        for (i in 0 until prefix) {
+            raw.add(DiffLine(LineDiffOp.SAME, i + 1, i + 1, oldLines[i]))
+        }
+
+        val oldMid = oldLines.subList(prefix, oldLines.size - suffix)
+        val newMid = newLines.subList(prefix, newLines.size - suffix)
+        val m = oldMid.size
+        val n = newMid.size
+
+        if (m == 0 && n > 0) {
+            for (j in 0 until n) {
+                raw.add(DiffLine(LineDiffOp.ADDED, null, prefix + j + 1, newMid[j]))
+            }
+        } else if (n == 0 && m > 0) {
+            for (i in 0 until m) {
+                raw.add(DiffLine(LineDiffOp.REMOVED, prefix + i + 1, null, oldMid[i]))
+            }
+        } else if (m > 0 && n > 0) {
+            if (m.toLong() * n.toLong() <= 160_000L) {
+                val dp = Array(m + 1) { IntArray(n + 1) }
+                for (i in m - 1 downTo 0) {
+                    val row = dp[i]
+                    val nextRow = dp[i + 1]
+                    val oi = oldMid[i]
+                    for (j in n - 1 downTo 0) {
+                        row[j] = if (oi == newMid[j]) {
+                            nextRow[j + 1] + 1
+                        } else {
+                            maxOf(nextRow[j], row[j + 1])
+                        }
+                    }
+                }
+                var i = 0
+                var j = 0
+                while (i < m && j < n) {
+                    if (oldMid[i] == newMid[j]) {
+                        raw.add(DiffLine(LineDiffOp.SAME, prefix + i + 1, prefix + j + 1, oldMid[i]))
+                        i++
+                        j++
+                    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                        raw.add(DiffLine(LineDiffOp.REMOVED, prefix + i + 1, null, oldMid[i]))
+                        i++
+                    } else {
+                        raw.add(DiffLine(LineDiffOp.ADDED, null, prefix + j + 1, newMid[j]))
+                        j++
+                    }
+                }
+                while (i < m) {
+                    raw.add(DiffLine(LineDiffOp.REMOVED, prefix + i + 1, null, oldMid[i]))
+                    i++
+                }
+                while (j < n) {
+                    raw.add(DiffLine(LineDiffOp.ADDED, null, prefix + j + 1, newMid[j]))
+                    j++
+                }
+            } else {
+                for (i in 0 until m) {
+                    raw.add(DiffLine(LineDiffOp.REMOVED, prefix + i + 1, null, oldMid[i]))
+                }
+                for (j in 0 until n) {
+                    raw.add(DiffLine(LineDiffOp.ADDED, null, prefix + j + 1, newMid[j]))
+                }
+            }
+        }
+
+        for (k in 0 until suffix) {
+            val oi = oldLines.size - suffix + k
+            val ni = newLines.size - suffix + k
+            raw.add(DiffLine(LineDiffOp.SAME, oi + 1, ni + 1, oldLines[oi]))
+        }
+
+        // Pair adjacent REMOVED + ADDED blocks for inline word/char highlighting
+        var idx = 0
+        while (idx < raw.size) {
+            if (raw[idx].op != LineDiffOp.REMOVED) {
+                idx++
+                continue
+            }
+            val remStart = idx
+            while (idx < raw.size && raw[idx].op == LineDiffOp.REMOVED) idx++
+            val remEnd = idx
+            val addStart = idx
+            while (idx < raw.size && raw[idx].op == LineDiffOp.ADDED) idx++
+            val addEnd = idx
+
+            val pairCount = minOf(remEnd - remStart, addEnd - addStart)
+            for (p in 0 until pairCount) {
+                val rLine = raw[remStart + p]
+                val aLine = raw[addStart + p]
+                val (rSegs, aSegs) = computeInlineDiff(rLine.text, aLine.text)
+                raw[remStart + p] = rLine.copy(inlineSegments = rSegs)
+                raw[addStart + p] = aLine.copy(inlineSegments = aSegs)
+            }
+        }
+        return raw
+    }
+
+    private fun tokenizeInline(text: String): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val tokens = mutableListOf<String>()
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val c = text[i]
+            when {
+                c.isWhitespace() -> {
+                    val start = i
+                    while (i < len && text[i].isWhitespace()) i++
+                    tokens.add(text.substring(start, i))
+                }
+                (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_') -> {
+                    val start = i
+                    while (i < len && (text[i] in 'a'..'z' || text[i] in 'A'..'Z' || text[i] in '0'..'9' || text[i] == '_')) i++
+                    tokens.add(text.substring(start, i))
+                }
+                else -> {
+                    tokens.add(text.substring(i, i + 1))
+                    i++
+                }
+            }
+        }
+        return tokens
+    }
+
+    private fun computeInlineDiff(oldLine: String, newLine: String): Pair<List<InlineSegment>, List<InlineSegment>> {
+        val a = tokenizeInline(oldLine)
+        val b = tokenizeInline(newLine)
+        var prefix = 0
+        val minLen = minOf(a.size, b.size)
+        while (prefix < minLen && a[prefix] == b[prefix]) prefix++
+        var suffix = 0
+        while (suffix < (minLen - prefix) && a[a.size - 1 - suffix] == b[b.size - 1 - suffix]) suffix++
+
+        val aMid = a.subList(prefix, a.size - suffix)
+        val bMid = b.subList(prefix, b.size - suffix)
+        val m = aMid.size
+        val n = bMid.size
+
+        val oldSegs = mutableListOf<InlineSegment>()
+        val newSegs = mutableListOf<InlineSegment>()
+
+        fun appendSeg(list: MutableList<InlineSegment>, text: String, changed: Boolean) {
+            if (text.isEmpty()) return
+            if (list.isNotEmpty() && list.last().changed == changed) {
+                val last = list.removeAt(list.lastIndex)
+                list.add(InlineSegment(last.text + text, changed))
+            } else {
+                list.add(InlineSegment(text, changed))
+            }
+        }
+
+        for (i in 0 until prefix) {
+            appendSeg(oldSegs, a[i], false)
+            appendSeg(newSegs, b[i], false)
+        }
+
+        if (m.toLong() * n.toLong() <= 90_000L && m > 0 && n > 0) {
+            val dp = Array(m + 1) { IntArray(n + 1) }
+            for (i in m - 1 downTo 0) {
+                val row = dp[i]
+                val nextRow = dp[i + 1]
+                val ai = aMid[i]
+                for (j in n - 1 downTo 0) {
+                    row[j] = if (ai == bMid[j]) nextRow[j + 1] + 1 else maxOf(nextRow[j], row[j + 1])
+                }
+            }
+            var i = 0
+            var j = 0
+            while (i < m && j < n) {
+                if (aMid[i] == bMid[j]) {
+                    appendSeg(oldSegs, aMid[i], false)
+                    appendSeg(newSegs, bMid[j], false)
+                    i++
+                    j++
+                } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                    appendSeg(oldSegs, aMid[i], true)
+                    i++
+                } else {
+                    appendSeg(newSegs, bMid[j], true)
+                    j++
+                }
+            }
+            while (i < m) {
+                appendSeg(oldSegs, aMid[i], true)
+                i++
+            }
+            while (j < n) {
+                appendSeg(newSegs, bMid[j], true)
+                j++
+            }
+        } else {
+            for (t in aMid) appendSeg(oldSegs, t, true)
+            for (t in bMid) appendSeg(newSegs, t, true)
+        }
+
+        for (k in 0 until suffix) {
+            appendSeg(oldSegs, a[a.size - suffix + k], false)
+            appendSeg(newSegs, b[b.size - suffix + k], false)
+        }
+        return oldSegs to newSegs
     }
 }

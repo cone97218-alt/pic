@@ -2,9 +2,14 @@ package com.stvault.app.ui
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -19,7 +24,9 @@ import com.google.android.material.card.MaterialCardView
 import com.stvault.app.R
 import com.stvault.app.core.DiffEntry
 import com.stvault.app.core.DiffKind
+import com.stvault.app.core.DiffLine
 import com.stvault.app.core.DiffReport
+import com.stvault.app.core.LineDiffOp
 import com.stvault.app.core.ResourceLibraryRepository
 import com.stvault.app.core.VersionDiffEngine
 import com.stvault.app.databinding.ActivityVersionDiffBinding
@@ -201,15 +208,33 @@ class VersionDiffActivity : AppCompatActivity() {
     private inner class DiffAdapter : RecyclerView.Adapter<DiffAdapter.VH>() {
         private var items: List<DiffEntry> = emptyList()
         private val expanded = HashSet<Int>()
+        private val showFullText = HashSet<Int>()
+        private val diffCache = HashMap<Int, List<DiffLine>>()
 
         fun submit(list: List<DiffEntry>) {
             items = list
             expanded.clear()
+            showFullText.clear()
+            diffCache.clear()
             notifyDataSetChanged()
         }
 
         private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
         private fun col(res: Int): Int = ContextCompat.getColor(this@VersionDiffActivity, res)
+        private fun isDarkMode(): Boolean {
+            val mask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            return mask == Configuration.UI_MODE_NIGHT_YES
+        }
+
+        // Soft Morandi palette (auto-adapted for light / dark mode, no strikethrough)
+        private fun addBadgeColor(): Int = Color.parseColor(if (isDarkMode()) "#84A98C" else "#5B8266")
+        private fun remBadgeColor(): Int = Color.parseColor(if (isDarkMode()) "#C98A8A" else "#A66868")
+        private fun modBadgeColor(): Int = Color.parseColor(if (isDarkMode()) "#C2A878" else "#A6895B")
+        private fun addRowBg(): Int = Color.parseColor(if (isDarkMode()) "#1E2B23" else "#EEF4EF")
+        private fun addWordBg(): Int = Color.parseColor(if (isDarkMode()) "#2E4838" else "#D4E5D7")
+        private fun remRowBg(): Int = Color.parseColor(if (isDarkMode()) "#2E2123" else "#F6EEEE")
+        private fun remWordBg(): Int = Color.parseColor(if (isDarkMode()) "#4B3034" else "#EAD2D2")
+        private fun foldRowBg(): Int = Color.parseColor(if (isDarkMode()) "#25282D" else "#F2F3F5")
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val card = MaterialCardView(this@VersionDiffActivity).apply {
@@ -237,9 +262,9 @@ class VersionDiffActivity : AppCompatActivity() {
             box.removeAllViews()
 
             val (badgeText, badgeColor) = when (e.kind) {
-                DiffKind.ADDED -> "+" to Color.parseColor("#16A34A")
-                DiffKind.MODIFIED -> "~" to Color.parseColor("#D97706")
-                DiffKind.REMOVED -> "-" to Color.parseColor("#DC2626")
+                DiffKind.ADDED -> "+" to addBadgeColor()
+                DiffKind.MODIFIED -> "~" to modBadgeColor()
+                DiffKind.REMOVED -> "-" to remBadgeColor()
             }
 
             val topRow = LinearLayout(this@VersionDiffActivity).apply {
@@ -276,15 +301,10 @@ class VersionDiffActivity : AppCompatActivity() {
             val isExp = position in expanded
 
             if (hasDetail && isExp) {
-                if (e.oldText.isNotEmpty()) {
-                    box.addView(buildCodeBlock("旧版本内容", e.oldText.take(6000), Color.parseColor("#DC2626")))
-                }
-                if (e.newText.isNotEmpty()) {
-                    box.addView(buildCodeBlock("新版本内容", e.newText.take(6000), Color.parseColor("#16A34A")))
-                }
+                box.addView(buildDetailedDiffBlock(position, e))
             } else if (hasDetail) {
                 box.addView(TextView(this@VersionDiffActivity).apply {
-                    text = "点击展开查看前后文本"
+                    text = "点击展开查看差异高亮"
                     setTextColor(col(R.color.text_muted))
                     textSize = 11f
                     layoutParams = LinearLayout.LayoutParams(
@@ -301,33 +321,186 @@ class VersionDiffActivity : AppCompatActivity() {
             }
         }
 
-        private fun buildCodeBlock(label: String, content: String, labelColor: Int): LinearLayout {
-            return LinearLayout(this@VersionDiffActivity).apply {
+        private fun buildDetailedDiffBlock(position: Int, e: DiffEntry): LinearLayout {
+            val lines = diffCache.getOrPut(position) {
+                VersionDiffEngine.computeDetailedLineDiff(
+                    e.oldText.take(24000),
+                    e.newText.take(24000)
+                )
+            }
+            val isFull = position in showFullText
+            val ctxRadius = 2
+            val keepFlags = BooleanArray(lines.size)
+            var hasChanges = false
+            for (i in lines.indices) {
+                if (lines[i].op != LineDiffOp.SAME) {
+                    hasChanges = true
+                    val lo = (i - ctxRadius).coerceAtLeast(0)
+                    val hi = (i + ctxRadius).coerceAtMost(lines.lastIndex)
+                    for (k in lo..hi) keepFlags[k] = true
+                }
+            }
+            val hasFoldable = hasChanges && keepFlags.any { !it }
+
+            val container = LinearLayout(this@VersionDiffActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setBackgroundResource(R.drawable.bg_input)
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(col(R.color.bg))
+                    cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), col(R.color.border))
+                }
+                clipToPadding = true
+                setPadding(0, dp(6), 0, dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
+            }
 
-                addView(TextView(this@VersionDiffActivity).apply {
-                    text = label
-                    setTextColor(labelColor)
-                    textSize = 11f
+            // Legend + Full/Diff toggle header
+            val header = LinearLayout(this@VersionDiffActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(2), dp(10), dp(6))
+            }
+            val legend = TextView(this@VersionDiffActivity).apply {
+                text = when (e.kind) {
+                    DiffKind.ADDED -> "+ 新增内容"
+                    DiffKind.REMOVED -> "- 删除内容"
+                    DiffKind.MODIFIED -> "- 删除（旧）   + 新增（新）"
+                }
+                setTextColor(col(R.color.text_muted))
+                textSize = 11f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            header.addView(legend)
+
+            if (hasFoldable) {
+                header.addView(TextView(this@VersionDiffActivity).apply {
+                    text = if (isFull) "仅看差异" else "展开全文"
+                    setTextColor(modBadgeColor())
+                    textSize = 11.5f
                     setTypeface(null, Typeface.BOLD)
-                })
-                addView(TextView(this@VersionDiffActivity).apply {
-                    text = content
-                    setTextColor(col(R.color.text_primary))
-                    textSize = 12f
-                    setTextIsSelectable(true)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(4) }
+                    setPadding(dp(6), dp(2), dp(2), dp(2))
+                    setOnClickListener {
+                        if (position in showFullText) showFullText.remove(position) else showFullText.add(position)
+                        notifyItemChanged(position)
+                    }
                 })
             }
+            container.addView(header)
+
+            val maxRenderedRows = 320
+            var rendered = 0
+            var i = 0
+            while (i < lines.size && rendered < maxRenderedRows) {
+                if (!isFull && hasFoldable && !keepFlags[i]) {
+                    val start = i
+                    while (i < lines.size && !keepFlags[i]) i++
+                    val omitted = i - start
+                    container.addView(TextView(this@VersionDiffActivity).apply {
+                        text = "··· 省略 $omitted 行相同内容（点击展开全文） ···"
+                        setTextColor(col(R.color.text_muted))
+                        textSize = 11f
+                        gravity = Gravity.CENTER
+                        setBackgroundColor(foldRowBg())
+                        setPadding(dp(10), dp(5), dp(10), dp(5))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(2); bottomMargin = dp(2) }
+                        setOnClickListener {
+                            showFullText.add(position)
+                            notifyItemChanged(position)
+                        }
+                    })
+                    rendered++
+                    continue
+                }
+                container.addView(buildDiffLineRow(lines[i]))
+                rendered++
+                i++
+            }
+            if (i < lines.size) {
+                container.addView(TextView(this@VersionDiffActivity).apply {
+                    text = "··· 内容较长，已截断剩余 ${lines.size - i} 行 ···"
+                    setTextColor(col(R.color.text_muted))
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    setPadding(dp(10), dp(6), dp(10), dp(4))
+                })
+            }
+            return container
+        }
+
+        private fun buildDiffLineRow(line: DiffLine): LinearLayout {
+            val rowBg = when (line.op) {
+                LineDiffOp.ADDED -> addRowBg()
+                LineDiffOp.REMOVED -> remRowBg()
+                LineDiffOp.SAME -> Color.TRANSPARENT
+            }
+            val sign = when (line.op) {
+                LineDiffOp.ADDED -> "+"
+                LineDiffOp.REMOVED -> "-"
+                LineDiffOp.SAME -> " "
+            }
+            val signColor = when (line.op) {
+                LineDiffOp.ADDED -> addBadgeColor()
+                LineDiffOp.REMOVED -> remBadgeColor()
+                LineDiffOp.SAME -> col(R.color.text_muted)
+            }
+
+            val row = LinearLayout(this@VersionDiffActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+                if (rowBg != Color.TRANSPARENT) setBackgroundColor(rowBg)
+                setPadding(dp(8), dp(2), dp(10), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+
+            row.addView(TextView(this@VersionDiffActivity).apply {
+                text = sign
+                setTextColor(signColor)
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
+
+            val bodyText: CharSequence = if (line.inlineSegments.isNotEmpty() && line.op != LineDiffOp.SAME) {
+                val wordBg = if (line.op == LineDiffOp.ADDED) addWordBg() else remWordBg()
+                SpannableStringBuilder().apply {
+                    for (seg in line.inlineSegments) {
+                        val s = length
+                        append(seg.text)
+                        if (seg.changed) {
+                            setSpan(
+                                BackgroundColorSpan(wordBg),
+                                s,
+                                length,
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            )
+                        }
+                    }
+                }
+            } else {
+                line.text
+            }
+
+            row.addView(TextView(this@VersionDiffActivity).apply {
+                text = bodyText
+                setTextColor(col(R.color.text_primary))
+                textSize = 12f
+                setLineSpacing(dp(2).toFloat(), 1f)
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(2)
+                }
+            })
+            return row
         }
 
         override fun getItemCount(): Int = items.size
