@@ -39,6 +39,10 @@ import com.stvault.app.model.CacheStatus
 import com.stvault.app.model.CharacterRecord
 import com.stvault.app.model.PresetRecord
 import com.stvault.app.model.WorldBookRecord
+import com.stvault.app.ui.detail.CharacterDetailBuilder
+import com.stvault.app.ui.detail.DetailItem
+import com.stvault.app.ui.detail.PresetDetailBuilder
+import com.stvault.app.ui.detail.WorldBookDetailBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -680,7 +684,7 @@ class ResourceDetailActivity : AppCompatActivity() {
 
             val linkedCount = parsed?.prompts?.count { it.linked } ?: 0
             val unlinkedCount = parsed?.prompts?.count { !it.linked } ?: 0
-            val sentCount = parsed?.let { computeSentPrompts(it).size } ?: 0
+            val sentCount = parsed?.let { PresetDetailBuilder.computeSentPrompts(it).size } ?: 0
             val scriptCount = (parsed?.embeddedRegexScripts?.size ?: 0) +
                 (parsed?.embeddedHelperScripts?.size ?: 0) + linked.size
             val tabs = mutableListOf(
@@ -809,511 +813,59 @@ class ResourceDetailActivity : AppCompatActivity() {
 
     private fun buildCharacterItems(q: String): List<DetailItem> {
         val rec = currentCharacter ?: return emptyList()
-        val parsed = currentParsedChar
-        val out = mutableListOf<DetailItem>()
-
-        if (activeTabKey == "overview") {
-            val coverFile = if (rec.isPng) libRepo.getCharacterFile(rec).takeIf { it.exists() } else null
-            val sub = buildString {
-                append(rec.spec.uppercase())
-                if (rec.versionTag.isNotEmpty()) append(" · ${rec.versionTag}")
-                append(" · ${formatBytes(rec.fileSize)}")
-                if (rec.categories.isNotEmpty()) {
-                    append("\n分类：${rec.categories.joinToString(" / ")}")
-                }
-            }
-            out.add(DetailItem.CharHeader(rec.name, sub, rec.tags.take(6), coverFile))
-            if (parsed != null) {
-                fun editCharField(label: String, key: String) = {
-                    openSingleItemEditor(CodeEditorActivity.MODULE_CHARACTER, label, CodeEditorActivity.ITEM_CHAR_FIELD, itemKey = key)
-                }
-                if (parsed.description.isNotBlank()) out.add(DetailItem.TextBlock("角色设定", parsed.description, false, onEdit = editCharField("角色设定", "description")))
-                if (parsed.personality.isNotBlank()) out.add(DetailItem.TextBlock("性格摘要", parsed.personality, false, onEdit = editCharField("性格摘要", "personality")))
-                if (parsed.scenario.isNotBlank()) out.add(DetailItem.TextBlock("情景设定", parsed.scenario, false, onEdit = editCharField("情景设定", "scenario")))
-                if (parsed.creatorNotes.isNotBlank()) out.add(DetailItem.TextBlock("说明备注", parsed.creatorNotes, false, onEdit = editCharField("说明备注", "creator_notes")))
-                if (parsed.systemPrompt.isNotBlank()) out.add(DetailItem.TextBlock("系统提示词", parsed.systemPrompt, false, onEdit = editCharField("系统提示词", "system_prompt")))
-                if (parsed.mesExample.isNotBlank()) out.add(DetailItem.TextBlock("对话示例", parsed.mesExample, false, onEdit = editCharField("对话示例", "mes_example")))
-            }
-        } else if (activeTabKey == "greetings" && parsed != null) {
-            val allGreetings = listOf("默认开场白" to parsed.firstMes) +
-                parsed.alternateGreetings.mapIndexed { i, g -> "备用开场白 #${i + 1}" to g }
-            val rules = parsed.embeddedRegexScripts.map {
-                Triple(it.findRegex, it.replaceString, it.disabled)
-            }
-            out.add(
-                DetailItem.ActionStrip(
-                    leftText = "共 ${allGreetings.size} 条开场白",
-                    actionLabel = "酒馆渲染预览"
-                ) {
-                    ComponentPreviewActivity.openCharacterGreeting(
-                        this, rec.id, rec.name, parsed.firstMes, rules, allGreetings, 0
-                    )
-                }
-            )
-            out.add(
-                DetailItem.TextBlock(
-                    title = "默认开场白",
-                    body = parsed.firstMes.ifBlank { "（空）" },
-                    compact = false,
-                    defaultPreviewChars = GREETING_PREVIEW_CHARS,
-                    onPreview = {
-                        ComponentPreviewActivity.openCharacterGreeting(
-                            this, rec.id, rec.name, parsed.firstMes, rules, allGreetings, 0
-                        )
-                    },
-                    onEdit = {
-                        openSingleItemEditor(
-                            CodeEditorActivity.MODULE_CHARACTER, "默认开场白",
-                            CodeEditorActivity.ITEM_CHAR_FIELD, itemKey = "first_mes"
-                        )
+        return CharacterDetailBuilder.build(
+            ctx = this,
+            rec = rec,
+            parsed = currentParsedChar,
+            activeTabKey = activeTabKey,
+            query = q,
+            libRepo = libRepo,
+            vaultRepo = vaultRepo,
+            onExtractEmbeddedWorldBook = {
+                lifecycleScope.launch {
+                    val (_, msg) = withContext(Dispatchers.IO) {
+                        libRepo.extractEmbeddedWorldBook(rec.id)
                     }
-                )
-            )
-            parsed.alternateGreetings.forEachIndexed { idx, g ->
-                out.add(
-                    DetailItem.TextBlock(
-                        title = "备用开场白 #${idx + 1}",
-                        body = g,
-                        compact = false,
-                        defaultPreviewChars = GREETING_PREVIEW_CHARS,
-                        onPreview = {
-                            ComponentPreviewActivity.openCharacterGreeting(
-                                this, rec.id, rec.name, g, rules, allGreetings, idx + 1
-                            )
-                        },
-                        onEdit = {
-                            openSingleItemEditor(
-                                CodeEditorActivity.MODULE_CHARACTER, "备用开场白 #${idx + 1}",
-                                CodeEditorActivity.ITEM_CHAR_ALT_GREETING, itemIndex = idx
-                            )
-                        }
-                    )
-                )
+                    toast(msg)
+                }
+            },
+            onOpenSingleItemEditor = { mod, title, itemType, itemKey, itemIndex ->
+                openSingleItemEditor(mod, title, itemType, itemKey = itemKey, itemIndex = itemIndex)
             }
-        } else if (activeTabKey == "book" && parsed?.embeddedWorldBook != null) {
-            val book = parsed.embeddedWorldBook
-            out.add(
-                DetailItem.ActionStrip(
-                    leftText = "${book.name} · ${book.entries.size} 条目",
-                    actionLabel = "抽离为独立世界书"
-                ) {
-                    lifecycleScope.launch {
-                        val (_, msg) = withContext(Dispatchers.IO) {
-                            libRepo.extractEmbeddedWorldBook(rec.id)
-                        }
-                        toast(msg)
-                    }
-                }
-            )
-            val filtered = filterWorldEntries(book.entries, "all", q)
-            out.addAll(filtered.map { e ->
-                toEntryItem(e) {
-                    openSingleItemEditor(
-                        CodeEditorActivity.MODULE_CHARACTER,
-                        e.title.ifBlank { "内置世界书条目" },
-                        CodeEditorActivity.ITEM_CHAR_WB_ENTRY,
-                        itemKey = e.title,
-                        itemIndex = e.uid
-                    )
-                }
-            })
-        } else if (activeTabKey == "scripts" && parsed != null) {
-            if (parsed.embeddedRegexScripts.isNotEmpty()) {
-                out.add(DetailItem.SectionTitle("内嵌正则 (${parsed.embeddedRegexScripts.size})"))
-                for (r in parsed.embeddedRegexScripts) {
-                    val dot = if (r.disabled) DOT_GRAY else DOT_GREEN
-                    out.add(
-                        DetailItem.CollapsibleEntry(
-                            title = r.name,
-                            subtitle = "正则 · ${r.findRegex.take(60)}",
-                            body = "查找正则：\n${r.findRegex}\n\n替换内容：\n${r.replaceString}",
-                            dotColor = dot,
-                            entryKey = "rx:${r.name}",
-                            onPreview = {
-                                ComponentPreviewActivity.openRegex(
-                                    this, r.name, r.findRegex, r.replaceString, r.rawJson, parsed.firstMes
-                                )
-                            }
-                        )
-                    )
-                }
-            }
-            if (parsed.embeddedHelperScripts.isNotEmpty()) {
-                out.add(DetailItem.SectionTitle("内嵌酒馆助手脚本 (${parsed.embeddedHelperScripts.size})"))
-                for (h in parsed.embeddedHelperScripts) {
-                    val dot = if (h.enabled) DOT_GREEN else DOT_GRAY
-                    val body = buildString {
-                        if (h.info.isNotBlank()) append("${h.info}\n\n")
-                        append(h.content)
-                    }
-                    out.add(
-                        DetailItem.CollapsibleEntry(
-                            title = h.name,
-                            subtitle = h.info.ifBlank { "酒馆助手脚本" },
-                            body = body,
-                            dotColor = dot,
-                            entryKey = "hs:${h.name}",
-                            onPreview = {
-                                ComponentPreviewActivity.openHelper(this, h.name, h.content, h.rawJson)
-                            }
-                        )
-                    )
-                }
-            }
-            val linked = libRepo.getComponentsLinkedTo("character", rec.id)
-            if (linked.isNotEmpty()) {
-                out.add(DetailItem.SectionTitle("已关联外部组件 (${linked.size})"))
-                for (c in linked) {
-                    out.add(DetailItem.TextBlock(c.name, c.summary, true))
-                }
-            }
-        } else if (activeTabKey == "urls") {
-            val records = vaultRepo.getUrlRecordsForUrls(rec.urls)
-            for (u in records) {
-                val status = when (u.status) {
-                    CacheStatus.OK -> "已缓存 · ${formatBytes(u.size)}"
-                    CacheStatus.ERROR -> "失败 · ${u.error}"
-                    CacheStatus.IGNORED -> "已忽略"
-                    CacheStatus.PENDING -> "待缓存"
-                }
-                out.add(DetailItem.TextBlock(status, u.url, true))
-            }
-        }
-        return out
+        )
     }
 
     private fun buildWorldBookItems(q: String): List<DetailItem> {
         val rec = currentWorldBook ?: return emptyList()
         val parsed = currentParsedWb ?: return emptyList()
-        val out = mutableListOf<DetailItem>()
-
-        val approxTokens = (rec.totalChars / 2.2).toInt()
-        val tokStr = if (approxTokens >= 1000) String.format("%.1fk tokens", approxTokens / 1000.0) else "$approxTokens tokens"
-        val meta = buildString {
-            append("${rec.entryCount} 条目 · 常驻 ${rec.constantCount} · 约 $tokStr")
-            if (rec.originCardName.isNotEmpty()) append(" · 来自 ${rec.originCardName}")
-            if (rec.categories.isNotEmpty()) append("\n分类：${rec.categories.joinToString(" / ")}")
-        }
-        out.add(DetailItem.CompactSummary(meta))
-
-        val filtered = filterWorldEntries(parsed.entries, activeTabKey, q)
-        if (filtered.isEmpty()) {
-            out.add(DetailItem.CompactSummary("没有匹配的条目"))
-        } else {
-            out.addAll(filtered.map { e ->
-                toEntryItem(e) {
-                    openSingleItemEditor(
-                        CodeEditorActivity.MODULE_WORLDBOOK,
-                        e.title.ifBlank { "世界书条目" },
-                        CodeEditorActivity.ITEM_WB_ENTRY,
-                        itemKey = e.title,
-                        itemIndex = e.uid
-                    )
-                }
-            })
-        }
-        return out
+        return WorldBookDetailBuilder.build(
+            rec = rec,
+            parsed = parsed,
+            activeTabKey = activeTabKey,
+            query = q,
+            onOpenSingleItemEditor = { mod, title, itemType, itemKey, itemIndex ->
+                openSingleItemEditor(mod, title, itemType, itemKey = itemKey, itemIndex = itemIndex)
+            }
+        )
     }
 
     private fun buildPresetItems(q: String): List<DetailItem> {
         val rec = currentPreset ?: return emptyList()
         val parsed = currentParsedPreset ?: return emptyList()
-        val out = mutableListOf<DetailItem>()
-
-        val params = listOfNotNull(
-            parsed.temperature?.let { "Temp" to String.format("%.2f", it) },
-            parsed.topP?.let { "Top-P" to String.format("%.2f", it) },
-            parsed.maxTokens?.let { "MaxTok" to it.toString() },
-            parsed.maxContext?.let { "Context" to it.toString() }
+        return PresetDetailBuilder.build(
+            ctx = this,
+            rec = rec,
+            parsed = parsed,
+            activeTabKey = activeTabKey,
+            query = q,
+            collapsedPresetGroups = collapsedPresetGroups,
+            libRepo = libRepo,
+            onRebuildList = { rebuildCurrentList() },
+            onJumpToPrompt = { id -> jumpToPresetPrompt(id) },
+            onOpenSingleItemEditor = { mod, title, itemType, itemKey, itemIndex ->
+                openSingleItemEditor(mod, title, itemType, itemKey = itemKey, itemIndex = itemIndex)
+            }
         )
-        if (params.isNotEmpty()) {
-            out.add(DetailItem.ParamRow(params))
-        }
-
-        if (activeTabKey == "prompts") {
-            val linkedPrompts = parsed.prompts.filter { it.linked }
-            val groupById = parsed.promptGroups.associateBy { it.id }
-            val hasGroups = groupById.isNotEmpty() && parsed.promptGroupMap.isNotEmpty()
-            if (hasGroups) {
-                out.add(DetailItem.CompactSummary("已连接 ${linkedPrompts.size} 条 · 分组 ${parsed.promptGroups.size} 组"))
-                val membersByGroup = LinkedHashMap<String, MutableList<Pair<Int, com.stvault.app.core.ParsedPresetPrompt>>>()
-                linkedPrompts.forEachIndexed { idx, p ->
-                    val gid = parsed.promptGroupMap[p.identifier]
-                    if (gid != null && gid in groupById) {
-                        membersByGroup.getOrPut(gid) { mutableListOf() }.add(idx to p)
-                    }
-                }
-                val emittedGroups = HashSet<String>()
-                linkedPrompts.forEachIndexed { idx, p ->
-                    val gid = parsed.promptGroupMap[p.identifier]
-                    if (gid != null && gid in groupById) {
-                        if (!emittedGroups.add(gid)) return@forEachIndexed
-                        val grp = groupById[gid]!!
-                        val allMembers = membersByGroup[gid].orEmpty()
-                        val matchedMembers = if (q.isEmpty()) allMembers else allMembers.filter { (_, mp) ->
-                            grp.name.lowercase().contains(q) ||
-                                mp.name.lowercase().contains(q) ||
-                                mp.content.lowercase().contains(q)
-                        }
-                        if (matchedMembers.isEmpty()) return@forEachIndexed
-                        val collapsed = q.isEmpty() && (gid in collapsedPresetGroups)
-                        val enabledCount = allMembers.count { it.second.enabled }
-                        out.add(
-                            DetailItem.GroupHeader(
-                                title = grp.name,
-                                subtitle = "${enabledCount}/${allMembers.size} 启用" + if (!grp.enabled) " · 组已禁用" else "",
-                                enabled = grp.enabled,
-                                collapsed = collapsed
-                            ) {
-                                if (gid in collapsedPresetGroups) collapsedPresetGroups.remove(gid)
-                                else collapsedPresetGroups.add(gid)
-                                rebuildCurrentList()
-                            }
-                        )
-                        if (!collapsed) {
-                            for ((mIdx, mp) in matchedMembers) {
-                                out.add(buildPresetPromptItem(mIdx, mp, groupEnabled = grp.enabled))
-                            }
-                        }
-                    } else {
-                        if (q.isNotEmpty() && !p.name.lowercase().contains(q) && !p.content.lowercase().contains(q)) {
-                            return@forEachIndexed
-                        }
-                        out.add(buildPresetPromptItem(idx, p, groupEnabled = true))
-                    }
-                }
-            } else {
-                val list = if (q.isEmpty()) linkedPrompts else linkedPrompts.filter {
-                    it.name.lowercase().contains(q) || it.content.lowercase().contains(q)
-                }
-                list.forEachIndexed { idx, p ->
-                    out.add(buildPresetPromptItem(idx, p, groupEnabled = true))
-                }
-            }
-        } else if (activeTabKey == "unlinked") {
-            val unlinkedPrompts = parsed.prompts.filter { !it.linked }
-            out.add(DetailItem.CompactSummary("未连接条目（${unlinkedPrompts.size} 条）不在酒馆发送队列中，不会随对话发送"))
-            val list = if (q.isEmpty()) unlinkedPrompts else unlinkedPrompts.filter {
-                it.name.lowercase().contains(q) || it.content.lowercase().contains(q)
-            }
-            if (list.isEmpty()) {
-                out.add(DetailItem.CompactSummary("没有匹配的未连接条目"))
-            } else {
-                list.forEachIndexed { idx, p ->
-                    val editCb: (() -> Unit)? = if (!p.isMarker) {
-                        {
-                            openSingleItemEditor(
-                                CodeEditorActivity.MODULE_PRESET,
-                                p.name.ifBlank { "未连接条目 #${idx + 1}" },
-                                CodeEditorActivity.ITEM_PRESET_PROMPT,
-                                itemKey = p.identifier,
-                                itemIndex = idx
-                            )
-                        }
-                    } else null
-                    out.add(
-                        DetailItem.CollapsibleEntry(
-                            title = p.name.ifBlank { p.identifier },
-                            subtitle = "未连接 · ${p.role} · ${p.content.length} 字",
-                            body = p.content.ifBlank { "（空内容）" },
-                            dotColor = DOT_GRAY,
-                            dimmed = true,
-                            onEdit = editCb,
-                            entryKey = p.identifier
-                        )
-                    )
-                }
-            }
-        } else if (activeTabKey == "sent") {
-            val sent = computeSentPrompts(parsed)
-            val localVars = HashMap<String, String>()
-            val globalVars = HashMap<String, String>()
-            val renderedList = mutableListOf<Triple<com.stvault.app.core.ParsedPresetPrompt, String, Boolean>>()
-            var silentVarEntries = 0
-            for (p in sent) {
-                if (p.isMarker) {
-                    renderedList.add(Triple(p, markerLabel(p.identifier), true))
-                } else {
-                    val evaluated = evaluateStMacros(p.content, localVars, globalVars)
-                    if (evaluated.isBlank()) {
-                        silentVarEntries++
-                    } else {
-                        renderedList.add(Triple(p, evaluated, false))
-                    }
-                }
-            }
-            val totalChars = renderedList.filter { !it.third }.sumOf { it.second.length }
-            val approxTokens = (totalChars / 2.2).toInt()
-            val tokStr = if (approxTokens >= 1000) String.format("%.1fk", approxTokens / 1000.0) else "$approxTokens"
-            val summaryNote = buildString {
-                append("模拟实际发送 · 有效 ${renderedList.size} 段 · 约 $totalChars 字（≈ $tokStr tokens）")
-                if (silentVarEntries > 0) append(" · 已求值 $silentVarEntries 个变量/注释条目")
-            }
-            out.add(DetailItem.CompactSummary(summaryNote))
-
-            val filtered = if (q.isEmpty()) renderedList else renderedList.filter { (p, txt, _) ->
-                p.name.lowercase().contains(q) || txt.lowercase().contains(q)
-            }
-            if (filtered.isEmpty()) {
-                out.add(DetailItem.CompactSummary("没有匹配的发送内容"))
-            } else {
-                filtered.forEachIndexed { idx, (p, evaluatedText, isMarker) ->
-                    out.add(
-                        DetailItem.SentSegment(
-                            index = idx + 1,
-                            identifier = p.identifier,
-                            role = if (isMarker) "INJECT" else p.role.uppercase(),
-                            sourceName = if (isMarker) markerLabel(p.identifier) else p.name.ifBlank { p.identifier },
-                            content = evaluatedText,
-                            isMarker = isMarker,
-                            onJumpToEntry = { jumpToPresetPrompt(p.identifier) },
-                            onEdit = if (!isMarker) {
-                                {
-                                    openSingleItemEditor(
-                                        CodeEditorActivity.MODULE_PRESET,
-                                        p.name.ifBlank { "提示词" },
-                                        CodeEditorActivity.ITEM_PRESET_PROMPT,
-                                        itemKey = p.identifier,
-                                        itemIndex = idx
-                                    )
-                                }
-                            } else null
-                        )
-                    )
-                }
-            }
-        } else {
-            if (parsed.embeddedRegexScripts.isNotEmpty()) {
-                out.add(DetailItem.SectionTitle("预设自带正则 (${parsed.embeddedRegexScripts.size})"))
-                for (r in parsed.embeddedRegexScripts) {
-                    val dot = if (r.disabled) DOT_GRAY else DOT_GREEN
-                    out.add(
-                        DetailItem.CollapsibleEntry(
-                            title = r.name,
-                            subtitle = r.findRegex.take(70),
-                            body = "查找正则：\n${r.findRegex}\n\n替换内容：\n${r.replaceString}",
-                            dotColor = dot,
-                            entryKey = "rx:${r.name}",
-                            onPreview = {
-                                ComponentPreviewActivity.openRegex(this, r.name, r.findRegex, r.replaceString, r.rawJson)
-                            }
-                        )
-                    )
-                }
-            }
-            if (parsed.embeddedHelperScripts.isNotEmpty()) {
-                out.add(DetailItem.SectionTitle("预设自带酒馆助手脚本 (${parsed.embeddedHelperScripts.size})"))
-                for (h in parsed.embeddedHelperScripts) {
-                    val dot = if (h.enabled) DOT_GREEN else DOT_GRAY
-                    val body = buildString {
-                        if (h.info.isNotBlank()) append("${h.info}\n\n")
-                        append(h.content)
-                    }
-                    out.add(
-                        DetailItem.CollapsibleEntry(
-                            title = h.name,
-                            subtitle = h.info.ifBlank { "酒馆助手脚本" },
-                            body = body,
-                            dotColor = dot,
-                            entryKey = "hs:${h.name}",
-                            onPreview = {
-                                ComponentPreviewActivity.openHelper(this, h.name, h.content, h.rawJson)
-                            }
-                        )
-                    )
-                }
-            }
-            val linked = libRepo.getComponentsLinkedTo("preset", rec.id)
-            if (linked.isNotEmpty()) {
-                out.add(DetailItem.SectionTitle("外部关联组件 (${linked.size})"))
-                for (c in linked) {
-                    out.add(DetailItem.TextBlock(c.name, c.summary, true))
-                }
-            }
-        }
-        return out
-    }
-
-    private fun buildPresetPromptItem(
-        idx: Int,
-        p: com.stvault.app.core.ParsedPresetPrompt,
-        groupEnabled: Boolean
-    ): DetailItem.CollapsibleEntry {
-        val active = p.enabled && groupEnabled
-        val dot = if (active) DOT_GREEN else DOT_GRAY
-        val sub = buildString {
-            append("#${idx + 1} · ${p.role}")
-            if (p.isMarker) append(" · 系统占位")
-            if (!groupEnabled) append(" · 组已禁用")
-        }
-        val body = if (p.isMarker && p.content.isBlank()) markerLabel(p.identifier) else p.content.ifBlank { "（空内容）" }
-        val editCb: (() -> Unit)? = if (!p.isMarker) {
-            {
-                openSingleItemEditor(
-                    CodeEditorActivity.MODULE_PRESET,
-                    p.name.ifBlank { "提示词 #${idx + 1}" },
-                    CodeEditorActivity.ITEM_PRESET_PROMPT,
-                    itemKey = p.identifier,
-                    itemIndex = idx
-                )
-            }
-        } else null
-        return DetailItem.CollapsibleEntry(
-            title = p.name,
-            subtitle = sub,
-            body = body,
-            dotColor = dot,
-            dimmed = !active || p.isMarker,
-            onEdit = editCb,
-            entryKey = p.identifier
-        )
-    }
-
-    private fun evaluateStMacros(
-        raw: String,
-        localVars: MutableMap<String, String>,
-        globalVars: MutableMap<String, String>
-    ): String {
-        var s = raw
-        // Strip {{// comments}}
-        s = Regex("""\{\{//[\s\S]*?\}\}""").replace(s, "")
-        // Evaluate {{setvar::k::v}} & {{setglobalvar::k::v}}
-        s = Regex("""\{\{setvar::([^:}]+)::([\s\S]*?)\}\}""", RegexOption.IGNORE_CASE).replace(s) { m ->
-            localVars[m.groupValues[1].trim()] = m.groupValues[2]
-            ""
-        }
-        s = Regex("""\{\{setglobalvar::([^:}]+)::([\s\S]*?)\}\}""", RegexOption.IGNORE_CASE).replace(s) { m ->
-            globalVars[m.groupValues[1].trim()] = m.groupValues[2]
-            ""
-        }
-        s = Regex("""\{\{addvar::([^:}]+)::([\s\S]*?)\}\}""", RegexOption.IGNORE_CASE).replace(s) { m ->
-            val k = m.groupValues[1].trim()
-            val v = m.groupValues[2]
-            val prev = localVars[k].orEmpty()
-            val pNum = prev.toDoubleOrNull()
-            val vNum = v.toDoubleOrNull()
-            localVars[k] = if (pNum != null && vNum != null) {
-                val sum = pNum + vNum
-                if (sum % 1.0 == 0.0) sum.toLong().toString() else sum.toString()
-            } else prev + v
-            ""
-        }
-        // Evaluate {{getvar::k}} & {{getglobalvar::k}}
-        s = Regex("""\{\{getvar::([^}]+)\}\}""", RegexOption.IGNORE_CASE).replace(s) { m ->
-            localVars[m.groupValues[1].trim()].orEmpty()
-        }
-        s = Regex("""\{\{getglobalvar::([^}]+)\}\}""", RegexOption.IGNORE_CASE).replace(s) { m ->
-            globalVars[m.groupValues[1].trim()].orEmpty()
-        }
-        // Basic built-in macros
-        s = Regex("""\{\{random::([^}]+)\}\}""", RegexOption.IGNORE_CASE).replace(s) { m ->
-            m.groupValues[1].split("::").firstOrNull().orEmpty()
-        }
-        s = s.replace("{{newline}}", "\n", ignoreCase = true)
-            .replace("{{user}}", "User", ignoreCase = true)
-            .replace("{{char}}", "Char", ignoreCase = true)
-        s = Regex("""[ \t]*\r?\n?\{\{trim\}\}\r?\n?[ \t]*""", RegexOption.IGNORE_CASE).replace(s, "")
-        return s.trim()
     }
 
     private fun jumpToPresetPrompt(identifier: String) {
@@ -1343,70 +895,6 @@ class ResourceDetailActivity : AppCompatActivity() {
                 }
             }
         }
-    }
-
-    private fun computeSentPrompts(parsed: ParsedPreset): List<com.stvault.app.core.ParsedPresetPrompt> {
-        val groupEnabledMap = parsed.promptGroups.associate { it.id to it.enabled }
-        return parsed.prompts.filter { p ->
-            if (!p.linked || !p.enabled) return@filter false
-            val gid = parsed.promptGroupMap[p.identifier]
-            if (gid != null && groupEnabledMap[gid] == false) return@filter false
-            p.isMarker || p.content.isNotBlank()
-        }
-    }
-
-    private fun markerLabel(identifier: String): String = when (identifier) {
-        "worldInfoBefore" -> "【世界书 · 角色前】"
-        "worldInfoAfter" -> "【世界书 · 角色后】"
-        "personaDescription" -> "【用户人设】"
-        "charDescription" -> "【角色设定】"
-        "charPersonality" -> "【角色性格】"
-        "scenario" -> "【情景设定】"
-        "dialogueExamples" -> "【对话示例】"
-        "chatHistory" -> "【聊天记录】"
-        "enhanceDefinitions" -> "【增强定义】"
-        else -> "【系统占位 · $identifier】"
-    }
-
-    private fun filterWorldEntries(entries: List<ParsedWorldEntry>, filter: String, q: String): List<ParsedWorldEntry> {
-        return entries.filter { e ->
-            val modeOk = when (filter) {
-                "constant" -> e.constant
-                "selective" -> !e.constant && e.enabled
-                "disabled" -> !e.enabled
-                else -> true
-            }
-            if (!modeOk) return@filter false
-            if (q.isEmpty()) return@filter true
-            e.title.lowercase().contains(q) ||
-                e.content.lowercase().contains(q) ||
-                e.keys.any { it.lowercase().contains(q) }
-        }
-    }
-
-    private fun toEntryItem(e: ParsedWorldEntry, onEdit: (() -> Unit)? = null): DetailItem.CollapsibleEntry {
-        val dot = when {
-            !e.enabled -> DOT_GRAY
-            e.constant -> DOT_BLUE
-            else -> DOT_GREEN
-        }
-        val posBadge = e.formatPositionBadge()
-        val keyLine = buildString {
-            append("$posBadge · 顺序 ${e.order}")
-            if (e.keys.isNotEmpty()) {
-                append(" · ")
-                append(e.keys.take(5).joinToString("、"))
-            }
-        }
-        return DetailItem.CollapsibleEntry(
-            title = e.title,
-            subtitle = keyLine,
-            body = e.content.ifBlank { "（空条目）" },
-            dotColor = dot,
-            dimmed = !e.enabled,
-            entryKey = "wb:${e.uid}",
-            onEdit = onEdit
-        )
     }
 
     private fun setupHeaderTabs(
@@ -1456,49 +944,6 @@ class ResourceDetailActivity : AppCompatActivity() {
     }
 
     // ==================== VIRTUALIZED ADAPTER (CARD & EDITORIAL STYLES) ====================
-
-    private sealed class DetailItem {
-        data class CharHeader(val name: String, val subtitle: String, val tags: List<String>, val coverFile: File?) : DetailItem()
-        data class ParamRow(val params: List<Pair<String, String>>) : DetailItem()
-        data class CompactSummary(val text: String) : DetailItem()
-        data class SectionTitle(val title: String) : DetailItem()
-        data class ActionStrip(val leftText: String, val actionLabel: String, val onAction: () -> Unit) : DetailItem()
-        data class TextBlock(
-            val title: String,
-            val body: String,
-            val compact: Boolean,
-            val defaultPreviewChars: Int? = null,
-            val onPreview: (() -> Unit)? = null,
-            val onEdit: (() -> Unit)? = null
-        ) : DetailItem()
-        data class GroupHeader(
-            val title: String,
-            val subtitle: String,
-            val enabled: Boolean,
-            val collapsed: Boolean,
-            val onToggle: () -> Unit
-        ) : DetailItem()
-        data class SentSegment(
-            val index: Int,
-            val identifier: String,
-            val role: String,
-            val sourceName: String,
-            val content: String,
-            val isMarker: Boolean,
-            val onJumpToEntry: () -> Unit,
-            val onEdit: (() -> Unit)? = null
-        ) : DetailItem()
-        data class CollapsibleEntry(
-            val title: String,
-            val subtitle: String,
-            val body: String,
-            val dotColor: Int,
-            val dimmed: Boolean = false,
-            val onPreview: (() -> Unit)? = null,
-            val onEdit: (() -> Unit)? = null,
-            val entryKey: String = ""
-        ) : DetailItem()
-    }
 
     private class DetailItemsAdapter(
         private val editorial: Boolean,

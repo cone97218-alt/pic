@@ -575,7 +575,7 @@ class MainActivity : AppCompatActivity() {
             isInstalled = { bg ->
                 com.stvault.app.core.TavernBridgeManager.getInstance(this).isBackgroundInstalled(bg.name, bg.fileName)
             },
-            onClick = { bg -> showBgActionMenu(bg) },
+            onClick = { bg -> openBackgroundViewer(bg) },
             onLongClick = { bg -> showBgActionMenu(bg) },
             onToggleSelect = { id -> toggleBatchSelection(id) }
         )
@@ -3119,10 +3119,47 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openBackgroundViewer(target: com.stvault.app.core.BackgroundRecord) {
+        val visible = bgGridAdapter.getCurrentItems().ifEmpty { listOf(target) }
+        val idx = visible.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+        val bridge = com.stvault.app.core.TavernBridgeManager.getInstance(this)
+        BackgroundViewerDialog.show(
+            ctx = this,
+            bgRepo = bgRepo,
+            items = visible,
+            initialIndex = idx,
+            isInstalled = { bg -> bridge.isBackgroundInstalled(bg.name, bg.fileName) },
+            onBindTheme = { bg, onDone ->
+                showBindBgToMultipleThemesPicker(bg)
+                onDone()
+            },
+            onPushToTavern = { bg ->
+                lifecycleScope.launch {
+                    val bytes = withContext(Dispatchers.IO) {
+                        val f = bgRepo.getFile(bg)
+                        if (f.exists()) f.readBytes() else null
+                    }
+                    if (bytes == null) {
+                        toast("背景图文件不存在")
+                        return@launch
+                    }
+                    bridge.enqueueOutbox("background", bg.name, bg.fileName, bytes, bg.categories)
+                    toast("已加入推送队列，切回酒馆即可自动装入背景库")
+                }
+            },
+            onMoreActions = { bg, _ ->
+                showBgActionMenu(bg)
+            }
+        )
+    }
+
     private fun showBgActionMenu(bg: com.stvault.app.core.BackgroundRecord) {
         val boundCount = bgRepo.countThemesBoundTo(bg.id)
         val installed = com.stvault.app.core.TavernBridgeManager.getInstance(this).isBackgroundInstalled(bg.name, bg.fileName)
         val actions = mutableListOf<SheetAction>()
+        actions.add(SheetAction("查看原图大图", "全屏浏览高清原图，支持左右滑动翻页") {
+            openBackgroundViewer(bg)
+        })
         if (boundCount > 0) {
             actions.add(SheetAction("查看绑定详情 ($boundCount)", "查看已绑美化、设默认或解绑") {
                 showBgBindingDetails(bg)

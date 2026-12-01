@@ -122,6 +122,10 @@ class BackgroundRepository private constructor(private val appContext: Context) 
                 }
             }
             rebuildBindCountsLocked()
+            val bgSnapshot = bgMap.values.toList()
+            AsyncDiskWriter.runSerialized {
+                VaultDatabase.getInstance(appContext).replaceModuleBackgrounds(bgSnapshot)
+            }
         }
     }
 
@@ -142,6 +146,10 @@ class BackgroundRepository private constructor(private val appContext: Context) 
                             put("categories", JSONArray(b.categories))
                         }
                     })
+                }
+                val bgSnapshot = bgMap.values.toList()
+                AsyncDiskWriter.runSerialized {
+                    VaultDatabase.getInstance(appContext).replaceModuleBackgrounds(bgSnapshot)
                 }
                 arr.toString()
             }

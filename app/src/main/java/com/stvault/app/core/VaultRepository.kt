@@ -282,6 +282,10 @@ class VaultRepository private constructor(private val appContext: Context) {
             } catch (_: Exception) {
             }
             refreshStatsLocked()
+            val loadedSources = sourcesMap.values.toList()
+            AsyncDiskWriter.runSerialized {
+                VaultDatabase.getInstance(appContext).replaceModuleThemes(loadedSources)
+            }
         }
         if (purgedNonImages) {
             saveIndex()
@@ -329,6 +333,10 @@ class VaultRepository private constructor(private val appContext: Context) {
                     srcObj.put(id, o)
                 }
                 root.put("sources", srcObj)
+                val snapshotSources = sourcesMap.values.toList()
+                AsyncDiskWriter.runSerialized {
+                    VaultDatabase.getInstance(appContext).replaceModuleThemes(snapshotSources)
+                }
                 root.toString()
             }
         }

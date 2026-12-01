@@ -91,6 +91,21 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             loadPresetsLocked()
             loadComponentsLocked()
             refreshCountsLocked()
+            scheduleSqlSyncLocked()
+        }
+    }
+
+    private fun scheduleSqlSyncLocked() {
+        val chars = charactersMap.values.toList()
+        val books = worldBooksMap.values.toList()
+        val presets = presetsMap.values.toList()
+        val comps = componentsMap.values.toList()
+        AsyncDiskWriter.runSerialized {
+            val db = VaultDatabase.getInstance(appContext)
+            db.replaceModuleCharacters(chars)
+            db.replaceModuleWorldBooks(books)
+            db.replaceModulePresets(presets)
+            db.replaceModuleComponents(comps)
         }
     }
 
@@ -130,6 +145,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             loadPresetsLocked()
             loadComponentsLocked()
             refreshCountsLocked()
+            scheduleSqlSyncLocked()
         }
     }
 
@@ -209,6 +225,8 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             arr.toString()
         }
         atomicWrite(charsIndexFile, json)
+        val snap = synchronized(lock) { charactersMap.values.toList() }
+        AsyncDiskWriter.runSerialized { VaultDatabase.getInstance(appContext).replaceModuleCharacters(snap) }
     }
 
     fun getCharacterFile(rec: CharacterRecord): File = File(charactersDir, rec.cardFile)
@@ -754,6 +772,27 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
     ): List<GlobalSearchHit> {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return emptyList()
+
+        // Fast path: query native SQLite WAL + FTS4 index first (sub-millisecond on 10k+ items)
+        val db = VaultDatabase.getInstance(appContext)
+        if (!q.startsWith("http://") && !q.startsWith("https://") && db.getTotalItemCount() > 0) {
+            val ftsHits = db.searchGlobal(q, limit = 60)
+            if (ftsHits.isNotEmpty()) {
+                return ftsHits.map { h ->
+                    val badge = when (h.module) {
+                        "themes" -> "美化"
+                        "characters" -> "角色卡"
+                        "worldbooks" -> "世界书"
+                        "presets" -> "预设"
+                        "components" -> "组件"
+                        "backgrounds" -> "背景"
+                        else -> h.module
+                    }
+                    GlobalSearchHit(h.module, h.id, h.name, h.subtitle, badge)
+                }
+            }
+        }
+
         val hits = mutableListOf<GlobalSearchHit>()
         val urlHits = mutableListOf<GlobalSearchHit>()
 
@@ -1364,6 +1403,8 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             arr.toString()
         }
         atomicWrite(booksIndexFile, json)
+        val snap = synchronized(lock) { worldBooksMap.values.toList() }
+        AsyncDiskWriter.runSerialized { VaultDatabase.getInstance(appContext).replaceModuleWorldBooks(snap) }
     }
 
     fun getWorldBookFile(rec: WorldBookRecord): File = File(worldBooksDir, rec.bookFile)
@@ -1719,6 +1760,8 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             arr.toString()
         }
         atomicWrite(presetsIndexFile, json)
+        val snap = synchronized(lock) { presetsMap.values.toList() }
+        AsyncDiskWriter.runSerialized { VaultDatabase.getInstance(appContext).replaceModulePresets(snap) }
     }
 
     fun getPresetFile(rec: PresetRecord): File = File(presetsDir, rec.presetFile)
@@ -1984,6 +2027,8 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             arr.toString()
         }
         atomicWrite(compsIndexFile, json)
+        val snap = synchronized(lock) { componentsMap.values.toList() }
+        AsyncDiskWriter.runSerialized { VaultDatabase.getInstance(appContext).replaceModuleComponents(snap) }
     }
 
     fun getComponentFile(rec: ComponentRecord): File = File(componentsDir, rec.compFile)

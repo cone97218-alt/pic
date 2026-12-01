@@ -43,6 +43,8 @@ class BackgroundGridAdapter(
 
     fun getVisibleIds(): List<String> = items.map { it.id }
 
+    fun getCurrentItems(): List<BackgroundRecord> = items
+
     fun updateSelection(mode: Boolean, selected: Set<String>) {
         val oldMode = selectionMode
         val oldSel = selectedIds

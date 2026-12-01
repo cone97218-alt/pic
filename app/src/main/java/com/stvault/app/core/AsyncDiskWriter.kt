@@ -48,6 +48,16 @@ object AsyncDiskWriter {
         }
     }
 
+    /** Runs a lightweight background task on the serialized disk-writer thread (e.g. SQLite index sync). */
+    fun runSerialized(block: () -> Unit) {
+        executor.execute {
+            try {
+                block()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** Immediately flushes all pending debounced writes asynchronously on the writer thread. */
     fun flushAllAsync() {
         val keys = synchronized(scheduleLock) {
