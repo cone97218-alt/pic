@@ -131,7 +131,7 @@ object StWebViewSandbox {
         }
 
         if (url.startsWith("http://") || url.startsWith("https://")) {
-            val cached = vaultRepo.findCachedFileForUrl(url)
+            val cached = vaultRepo.getCachedAssetByUrl(url)
             if (cached != null) {
                 return try {
                     WebResourceResponse(
