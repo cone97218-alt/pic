@@ -314,14 +314,9 @@ class ThemePreviewActivity : AppCompatActivity() {
         binding.btnVariantNext.visibility = View.VISIBLE
         val idx = siblingVariants.indexOfFirst { it.id == currentSourceId }.coerceAtLeast(0)
         val cur = siblingVariants[idx]
-        val sTitle = cur.seriesName.ifBlank { currentTitle }
         val vTag = cur.variantTag.trim()
-        val label = if (vTag.isNotEmpty() && !sTitle.equals(vTag, ignoreCase = true)) {
-            "$sTitle · $vTag (${idx + 1}/${siblingVariants.size}) ▾"
-        } else {
-            "$sTitle (${idx + 1}/${siblingVariants.size}) ▾"
-        }
-        binding.tvPreviewTitle.text = label
+        val displayTitle = vTag.ifEmpty { cur.name.ifBlank { currentTitle } }
+        binding.tvPreviewTitle.text = "$displayTitle (${idx + 1}/${siblingVariants.size}) ▾"
     }
 
     private fun stepVariant(delta: Int) {
