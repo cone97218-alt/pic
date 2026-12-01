@@ -92,6 +92,16 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         val timestampMs: Long
     )
 
+    data class SnapshotItem(
+        val module: String,      // "themes" | "characters" | "worldbooks" | "presets" | "components" | "backgrounds"
+        val moduleLabel: String, // "美化" | "角色卡" | "世界书" | "预设" | "组件" | "背景"
+        val name: String,
+        val fileName: String,
+        val repoPath: String,
+        val blobSha: String,
+        val subtitle: String
+    )
+
     data class SyncLogEntry(
         val timestampMs: Long,
         val trigger: String, // "手动存档" / "定时存档" / "云端恢复"
@@ -430,7 +440,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             }
             val deletedCount = deletedPaths.size
 
-            if (toUpload.isEmpty() && deletedCount == 0) {
+            val catalogMissing = !remoteBlobs.containsKey(CATALOG_REPO_PATH)
+            if (toUpload.isEmpty() && deletedCount == 0 && !catalogMissing) {
                 val msg = if (skippedOversize > 0) {
                     "云端已是最新（已跳过 $skippedOversize 个超 95MB 文件）"
                 } else {
@@ -447,7 +458,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                 )
             }
 
-            // Build backup manifest JSON and include it in upload list
+            // Build backup manifest JSON and human-readable CATALOG.md (clickable index on GitHub web)
             val totalBytes = localItems.sumOf { it.size }
             val manifestBytes = buildManifestJson(localItems.size, totalBytes)
             val manifestItem = LocalItem(
@@ -460,6 +471,19 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             localMap[MANIFEST_REPO_PATH] = manifestItem
             if (remoteBlobs[MANIFEST_REPO_PATH] != manifestItem.gitSha) {
                 toUpload.add(manifestItem)
+            }
+
+            val catalogBytes = buildCatalogMarkdown()
+            val catalogItem = LocalItem(
+                repoPath = CATALOG_REPO_PATH,
+                file = null,
+                inlineBytes = catalogBytes,
+                size = catalogBytes.size.toLong(),
+                gitSha = computeGitBlobSha(catalogBytes)
+            )
+            localMap[CATALOG_REPO_PATH] = catalogItem
+            if (remoteBlobs[CATALOG_REPO_PATH] != catalogItem.gitSha) {
+                toUpload.add(catalogItem)
             }
 
             // 5. Upload changed/new blobs in checkpoint batches (every 200 files committed to GitHub!)
@@ -681,6 +705,213 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             list to null
         } catch (e: Exception) {
             emptyList<CommitRecord>() to "解析历史存档失败：${e.message}"
+        }
+    }
+
+    /**
+     * Lists all human-readable entries (themes, characters, worldbooks, presets, components, backgrounds)
+     * inside a specific historical commit by downloading only the lightweight index.json files.
+     */
+    fun listSnapshotEntries(commitSha: String): Pair<List<SnapshotItem>, String?> {
+        val cfg = getConfig()
+        if (!cfg.isConfigured || cfg.owner.isBlank()) {
+            return emptyList<SnapshotItem>() to "尚未连接 GitHub 私有仓库"
+        }
+        val owner = cfg.owner
+        val repo = cfg.repo
+
+        val commitResp = ghRequest("GET", "/repos/$owner/$repo/git/commits/$commitSha", cfg.token)
+        if (!commitResp.ok) {
+            return emptyList<SnapshotItem>() to "读取历史存档失败（${commitResp.code}）：${commitResp.errorMessage}"
+        }
+        val treeSha = try {
+            JSONObject(commitResp.body).getJSONObject("tree").getString("sha")
+        } catch (_: Exception) {
+            return emptyList<SnapshotItem>() to "解析存档目录树失败"
+        }
+
+        val treeResp = ghRequest("GET", "/repos/$owner/$repo/git/trees/$treeSha?recursive=1", cfg.token)
+        if (!treeResp.ok) {
+            return emptyList<SnapshotItem>() to "读取存档文件清单失败（${treeResp.code}）：${treeResp.errorMessage}"
+        }
+        val treeArr = try { JSONObject(treeResp.body).optJSONArray("tree") ?: JSONArray() } catch (_: Exception) { JSONArray() }
+        val blobMap = HashMap<String, String>()
+        for (i in 0 until treeArr.length()) {
+            val e = treeArr.optJSONObject(i) ?: continue
+            if (e.optString("type") == "blob") {
+                blobMap[e.getString("path")] = e.getString("sha")
+            }
+        }
+
+        val out = mutableListOf<SnapshotItem>()
+        fun fetchJsonText(path: String): String? {
+            val sha = blobMap[path] ?: return null
+            val bytes = downloadBlobBytesWithRetry(cfg.token, owner, repo, sha) ?: return null
+            return String(bytes, Charsets.UTF_8)
+        }
+
+        // 1. Themes (vault/index.json)
+        fetchJsonText("vault/index.json")?.let { text ->
+            try {
+                val sourcesObj = JSONObject(text).optJSONObject("sources")
+                if (sourcesObj != null) {
+                    val keys = sourcesObj.keys()
+                    while (keys.hasNext()) {
+                        val id = keys.next()
+                        val o = sourcesObj.optJSONObject(id) ?: continue
+                        val name = o.optString("name", id).ifBlank { id }
+                        val repoPath = "vault/themes/$id.txt"
+                        val sha = blobMap[repoPath] ?: continue
+                        val variant = o.optString("variantTag", "")
+                        val sub = buildString {
+                            append("美化")
+                            if (variant.isNotBlank()) append(" · $variant")
+                        }
+                        out.add(SnapshotItem("themes", "美化", name, "$name.json", repoPath, sha, sub))
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 2. Characters (vault/characters/index.json)
+        fetchJsonText("vault/characters/index.json")?.let { text ->
+            try {
+                val arr = JSONArray(text)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val cardFile = o.optString("cardFile", "")
+                    if (cardFile.isBlank()) continue
+                    val repoPath = "vault/characters/$cardFile"
+                    val sha = blobMap[repoPath] ?: continue
+                    val name = o.optString("name", cardFile).ifBlank { cardFile }
+                    val fn = o.optString("fileName", cardFile).ifBlank { cardFile }
+                    val ver = o.optString("versionTag", "")
+                    val sub = if (ver.isNotBlank()) "角色卡 · $ver" else "角色卡"
+                    out.add(SnapshotItem("characters", "角色卡", name, fn, repoPath, sha, sub))
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 3. WorldBooks (vault/worldbooks/index.json)
+        fetchJsonText("vault/worldbooks/index.json")?.let { text ->
+            try {
+                val arr = JSONArray(text)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val bookFile = o.optString("bookFile", "")
+                    if (bookFile.isBlank()) continue
+                    val repoPath = "vault/worldbooks/$bookFile"
+                    val sha = blobMap[repoPath] ?: continue
+                    val name = o.optString("name", bookFile).ifBlank { bookFile }
+                    val fn = o.optString("fileName", "$name.json").ifBlank { "$name.json" }
+                    val ver = o.optString("versionTag", "")
+                    val sub = if (ver.isNotBlank()) "世界书 · $ver" else "世界书"
+                    out.add(SnapshotItem("worldbooks", "世界书", name, fn, repoPath, sha, sub))
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 4. Presets (vault/presets/index.json)
+        fetchJsonText("vault/presets/index.json")?.let { text ->
+            try {
+                val arr = JSONArray(text)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val presetFile = o.optString("presetFile", "")
+                    if (presetFile.isBlank()) continue
+                    val repoPath = "vault/presets/$presetFile"
+                    val sha = blobMap[repoPath] ?: continue
+                    val name = o.optString("name", presetFile).ifBlank { presetFile }
+                    val fn = o.optString("fileName", "$name.json").ifBlank { "$name.json" }
+                    val ver = o.optString("versionTag", "")
+                    val sub = if (ver.isNotBlank()) "预设 · $ver" else "预设"
+                    out.add(SnapshotItem("presets", "预设", name, fn, repoPath, sha, sub))
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 5. Components (vault/components/index.json)
+        fetchJsonText("vault/components/index.json")?.let { text ->
+            try {
+                val arr = JSONArray(text)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val compFile = o.optString("compFile", "")
+                    if (compFile.isBlank()) continue
+                    val repoPath = "vault/components/$compFile"
+                    val sha = blobMap[repoPath] ?: continue
+                    val name = o.optString("name", compFile).ifBlank { compFile }
+                    val fn = o.optString("fileName", "$name.json").ifBlank { "$name.json" }
+                    val ver = o.optString("versionTag", "")
+                    val sub = if (ver.isNotBlank()) "组件 · $ver" else "组件"
+                    out.add(SnapshotItem("components", "组件", name, fn, repoPath, sha, sub))
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 6. Backgrounds (vault/backgrounds/backgrounds_index.json)
+        fetchJsonText("vault/backgrounds/backgrounds_index.json")?.let { text ->
+            try {
+                val arr = JSONArray(text)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val imgFile = o.optString("imageFile", "")
+                    if (imgFile.isBlank()) continue
+                    val repoPath = "vault/backgrounds/$imgFile"
+                    val sha = blobMap[repoPath] ?: continue
+                    val name = o.optString("name", imgFile).ifBlank { imgFile }
+                    val fn = o.optString("fileName", imgFile).ifBlank { imgFile }
+                    out.add(SnapshotItem("backgrounds", "背景", name, fn, repoPath, sha, "背景图"))
+                }
+            } catch (_: Exception) {}
+        }
+
+        return out to null
+    }
+
+    /** Downloads and imports a single item from a historical commit into the local vault. */
+    fun restoreSingleItem(item: SnapshotItem): Pair<Boolean, String> {
+        val cfg = getConfig()
+        if (!cfg.isConfigured || cfg.owner.isBlank()) return false to "尚未连接 GitHub 私有仓库"
+        val bytes = downloadBlobBytesWithRetry(cfg.token, cfg.owner, cfg.repo, item.blobSha)
+            ?: return false to "下载文件失败，请检查网络"
+
+        return try {
+            val vaultRepo = VaultRepository.getInstance(appContext)
+            val libRepo = ResourceLibraryRepository.getInstance(appContext)
+            val bgRepo = BackgroundRepository.getInstance(appContext)
+
+            val ok = when (item.module) {
+                "themes" -> {
+                    val text = String(bytes, Charsets.UTF_8)
+                    vaultRepo.importRawThemeText(text, item.fileName, folderName = "云端找回") != null
+                }
+                "characters" -> {
+                    libRepo.importCharacterFromBytes(bytes, item.fileName).first != null
+                }
+                "worldbooks" -> {
+                    libRepo.importWorldBookFromText(String(bytes, Charsets.UTF_8), item.fileName).first != null
+                }
+                "presets" -> {
+                    libRepo.importPresetFromText(String(bytes, Charsets.UTF_8), item.fileName).first != null
+                }
+                "components" -> {
+                    libRepo.importComponentFromText(String(bytes, Charsets.UTF_8), item.fileName).first != null
+                }
+                "backgrounds" -> {
+                    bgRepo.importBytes(bytes, item.fileName, item.name).first != null
+                }
+                else -> false
+            }
+            if (ok) {
+                val msg = "已找回 [${item.moduleLabel}] ${item.name}"
+                appendSyncLog("单条找回", true, msg)
+                true to msg
+            } else {
+                false to "导入失败：文件格式异常"
+            }
+        } catch (e: Exception) {
+            false to "找回失败：${e.message ?: e.javaClass.simpleName}"
         }
     }
 
@@ -1026,6 +1257,94 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             }
         } catch (_: Exception) {
         }
+    }
+
+    private fun buildCatalogMarkdown(): ByteArray {
+        val vaultRepo = VaultRepository.getInstance(appContext)
+        val libRepo = ResourceLibraryRepository.getInstance(appContext)
+        val bgRepo = BackgroundRepository.getInstance(appContext)
+
+        fun esc(s: String): String = s.replace("|", "\\|").replace("\r", " ").replace("\n", " ").trim()
+        fun encPath(p: String): String = p.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+
+        val sb = StringBuilder()
+        val now = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+        sb.append("# 酒馆匣云端存档目录\n\n")
+        sb.append("> 在 GitHub 网页按 `Ctrl+F` 搜索资源名称，点击右侧链接即可直达原文件查看或下载。\n")
+        sb.append("> 最近生成：$now\n\n")
+
+        val themes = vaultRepo.getAllSources().sortedBy { it.name.lowercase() }
+        if (themes.isNotEmpty()) {
+            sb.append("## 美化主题 (${themes.size})\n\n")
+            sb.append("| 名称 | 分类 | 变体/版本 | 文件 |\n| --- | --- | --- | --- |\n")
+            for (t in themes) {
+                val path = "vault/themes/${t.id}.txt"
+                val cats = t.categories.joinToString(", ")
+                sb.append("| ${esc(t.name)} | ${esc(cats)} | ${esc(t.variantTag)} | [查看/下载](${encPath(path)}) |\n")
+            }
+            sb.append("\n")
+        }
+
+        val chars = libRepo.getAllCharacters().sortedBy { it.name.lowercase() }
+        if (chars.isNotEmpty()) {
+            sb.append("## 角色卡 (${chars.size})\n\n")
+            sb.append("| 名称 | 分类 | 版本 | 文件 |\n| --- | --- | --- | --- |\n")
+            for (c in chars) {
+                val path = "vault/characters/${c.cardFile}"
+                val cats = c.categories.joinToString(", ")
+                sb.append("| ${esc(c.name)} | ${esc(cats)} | ${esc(c.versionTag)} | [查看/下载](${encPath(path)}) |\n")
+            }
+            sb.append("\n")
+        }
+
+        val wbs = libRepo.getAllWorldBooks().sortedBy { it.name.lowercase() }
+        if (wbs.isNotEmpty()) {
+            sb.append("## 世界书 (${wbs.size})\n\n")
+            sb.append("| 名称 | 分类 | 版本 | 文件 |\n| --- | --- | --- | --- |\n")
+            for (w in wbs) {
+                val path = "vault/worldbooks/${w.bookFile}"
+                val cats = w.categories.joinToString(", ")
+                sb.append("| ${esc(w.name)} | ${esc(cats)} | ${esc(w.versionTag)} | [查看/下载](${encPath(path)}) |\n")
+            }
+            sb.append("\n")
+        }
+
+        val presets = libRepo.getAllPresets().sortedBy { it.name.lowercase() }
+        if (presets.isNotEmpty()) {
+            sb.append("## 预设 (${presets.size})\n\n")
+            sb.append("| 名称 | 分类 | 版本 | 文件 |\n| --- | --- | --- | --- |\n")
+            for (p in presets) {
+                val path = "vault/presets/${p.presetFile}"
+                val cats = p.categories.joinToString(", ")
+                sb.append("| ${esc(p.name)} | ${esc(cats)} | ${esc(p.versionTag)} | [查看/下载](${encPath(path)}) |\n")
+            }
+            sb.append("\n")
+        }
+
+        val comps = libRepo.getAllComponents().sortedBy { it.name.lowercase() }
+        if (comps.isNotEmpty()) {
+            sb.append("## 样式组件 / 正则 (${comps.size})\n\n")
+            sb.append("| 名称 | 类型 | 版本 | 文件 |\n| --- | --- | --- | --- |\n")
+            for (c in comps) {
+                val path = "vault/components/${c.compFile}"
+                sb.append("| ${esc(c.name)} | ${esc(c.type)} | ${esc(c.versionTag)} | [查看/下载](${encPath(path)}) |\n")
+            }
+            sb.append("\n")
+        }
+
+        val bgs = bgRepo.getAll().sortedBy { it.name.lowercase() }
+        if (bgs.isNotEmpty()) {
+            sb.append("## 背景图 (${bgs.size})\n\n")
+            sb.append("| 名称 | 分类 | 文件 |\n| --- | --- | --- |\n")
+            for (b in bgs) {
+                val path = "vault/backgrounds/${b.imageFile}"
+                val cats = b.categories.joinToString(", ")
+                sb.append("| ${esc(b.name)} | ${esc(cats)} | [查看/下载](${encPath(path)}) |\n")
+            }
+            sb.append("\n")
+        }
+
+        return sb.toString().toByteArray(Charsets.UTF_8)
     }
 
     private fun buildManifestJson(fileCount: Int, totalBytes: Long): ByteArray {
@@ -1389,6 +1708,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         private const val WATCH_REPO_PATH = "meta/discord_watch_v1.json"
         private const val PREFS_REPO_PATH = "meta/prefs_backup.json"
         private const val MANIFEST_REPO_PATH = "meta/backup_manifest.json"
+        private const val CATALOG_REPO_PATH = "CATALOG.md"
         private const val MAX_GITHUB_BLOB_BYTES = 95L * 1024L * 1024L
         private const val UPLOAD_CONCURRENCY = 4
         private const val CHECKPOINT_BATCH_SIZE = 200

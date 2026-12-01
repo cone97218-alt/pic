@@ -267,6 +267,12 @@ class CloudBackupActivity : AppCompatActivity() {
             title = "恢复方式 · $commitLabel",
             actions = listOf(
                 SheetAction(
+                    label = "按名称单条找回",
+                    subtitle = "搜索该存档中的美化、角色卡、世界书、预设、组件或背景图，单独找回 1 个"
+                ) {
+                    openSingleItemRestorePicker(commitSha)
+                },
+                SheetAction(
                     label = "智能合并恢复（推荐）",
                     subtitle = "仅下载本地缺失或有变化的文件，保留你本地新囤的资源"
                 ) {
@@ -289,6 +295,56 @@ class CloudBackupActivity : AppCompatActivity() {
                 }
             )
         )
+    }
+
+    private fun openSingleItemRestorePicker(commitSha: String) {
+        if (busy) return
+        setBusyState(true, "正在读取该存档目录索引...")
+        lifecycleScope.launch {
+            val (entries, err) = withContext(Dispatchers.IO) { mgr.listSnapshotEntries(commitSha) }
+            setBusyState(false)
+            if (err != null) {
+                toast(err)
+                return@launch
+            }
+            if (entries.isEmpty()) {
+                toast("该存档中未找到可单独找回的资源索引")
+                return@launch
+            }
+            val byKey = LinkedHashMap<String, CloudBackupManager.SnapshotItem>()
+            val pickerItems = entries.mapIndexed { idx, e ->
+                val k = "$idx:${e.repoPath}"
+                byKey[k] = e
+                PickerItem(
+                    id = k,
+                    title = "[${e.moduleLabel}] ${e.name}",
+                    subtitle = "${e.subtitle} · ${e.fileName}"
+                )
+            }
+            VaultSheets.searchablePicker(
+                ctx = this@CloudBackupActivity,
+                title = "搜索要找回的资源（共 ${entries.size} 项）",
+                items = pickerItems,
+                searchHint = "输入美化/角色/世界书/预设/背景名..."
+            ) { picked ->
+                val target = byKey[picked.id] ?: return@searchablePicker
+                VaultSheets.confirm(
+                    ctx = this@CloudBackupActivity,
+                    title = "找回「${target.name}」？",
+                    message = "将从云端单独下载该 [${target.moduleLabel}] 文件并重新导入本地酒馆匣，不影响其他资源。",
+                    confirmText = "立即找回"
+                ) {
+                    setBusyState(true, "正在下载并找回「${target.name}」...")
+                    lifecycleScope.launch {
+                        val (_, msg) = withContext(Dispatchers.IO) { mgr.restoreSingleItem(target) }
+                        setBusyState(false)
+                        refreshOverviewAndLogs()
+                        loadLocalStatsAsync()
+                        toast(msg)
+                    }
+                }
+            }
+        }
     }
 
     private fun runRestore(commitSha: String, fullOverwrite: Boolean) {
