@@ -1304,6 +1304,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnThemeCatFilter.visibility = View.VISIBLE
             binding.btnThemeCatFilter.text = catManager.formatFilterButtonLabel(activeBgCategory)
             binding.btnThemeBatch.visibility = View.VISIBLE
+            binding.btnThemeRandom.visibility = View.GONE
             if (batchMode) exitBatchMode()
         } else if (vaultSearchModeSources) {
             binding.btnImportInVault.visibility = View.VISIBLE
@@ -1311,11 +1312,13 @@ class MainActivity : AppCompatActivity() {
             binding.btnThemeCatFilter.visibility = View.VISIBLE
             binding.btnThemeCatFilter.text = catManager.formatFilterButtonLabel(activeThemeCategory)
             binding.btnThemeBatch.visibility = View.VISIBLE
+            binding.btnThemeRandom.visibility = View.VISIBLE
             if (batchMode) exitBatchMode()
         } else {
             binding.btnImportInVault.visibility = View.GONE
             binding.btnThemeCatFilter.visibility = View.GONE
             binding.btnThemeBatch.visibility = View.GONE
+            binding.btnThemeRandom.visibility = View.GONE
             if (batchMode) exitBatchMode()
         }
     }
@@ -1340,6 +1343,7 @@ class MainActivity : AppCompatActivity() {
         binding.flatTabRepair.setOnClickListener { selectThemeDockTab("repair") }
 
         // Universal Batch Multi-Select Triggers & Controls
+        binding.btnThemeRandom.setOnClickListener { drawRandomTheme() }
         binding.btnThemeBatch.setOnClickListener { enterBatchMode() }
         binding.wsCharacters.btnCharBatch.setOnClickListener { enterBatchMode() }
         binding.wsWorldBooks.btnWbBatch.setOnClickListener { enterBatchMode() }
@@ -2065,6 +2069,34 @@ class MainActivity : AppCompatActivity() {
                 urlsAdapter.submitList(list)
                 binding.tvVaultCount.text = "共 ${list.size} 张图床"
             }
+        }
+    }
+
+    private fun drawRandomTheme() {
+        val q = binding.etSearch.text?.toString().orEmpty()
+        lifecycleScope.launch {
+            val pool = withContext(Dispatchers.Default) {
+                val rows = com.stvault.app.core.VaultQueryEngine.queryThemes(
+                    repo, q, activeSourceFilter, activeThemeCategory, false, activeThemeSort
+                )
+                val buckets = LinkedHashMap<String, MutableList<String>>()
+                for (row in rows) {
+                    val src = row.source
+                    val key = src.seriesKey.trim().ifEmpty { "__single_${src.id}" }
+                    buckets.getOrPut(key) { mutableListOf() }.add(src.id)
+                }
+                buckets.values.map { it.toList() }
+            }
+            if (pool.isEmpty()) {
+                toast("当前筛选下没有可抽选的美化")
+                return@launch
+            }
+            val picked = ThemePreviewActivity.pickTwoStageRandom(pool)
+            if (picked == null) {
+                toast("没有可抽选的美化")
+                return@launch
+            }
+            ThemePreviewActivity.openRandomDraw(this@MainActivity, picked.second, pool, picked.first)
         }
     }
 

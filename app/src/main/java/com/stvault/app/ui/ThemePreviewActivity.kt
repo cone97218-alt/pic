@@ -47,6 +47,8 @@ class ThemePreviewActivity : AppCompatActivity() {
     private var currentRawText: String = ""
     private var currentFileName: String = ""
     private var siblingVariants: List<com.stvault.app.model.SourceRecord> = emptyList()
+    private var isRandomDrawMode: Boolean = false
+    private var currentRandomBucketIdx: Int = -1
     private var pickingAvatarType: String = "ai" // "ai" | "user"
     private val bgRepo by lazy { com.stvault.app.core.BackgroundRepository.getInstance(this) }
     // null = use theme default bound bg; "" = temporarily no bg; non-empty = specific bgId
@@ -97,6 +99,12 @@ class ThemePreviewActivity : AppCompatActivity() {
         binding.btnClosePreview.setOnClickListener { finish() }
         binding.btnPreviewSettings.setOnClickListener { showPreviewSettingsDialog() }
         binding.btnPreviewInstall.setOnClickListener { showInstallToTavernSheet() }
+        isRandomDrawMode = intent.getBooleanExtra(EXTRA_RANDOM_DRAW, false)
+        currentRandomBucketIdx = intent.getIntExtra(EXTRA_RANDOM_BUCKET_IDX, -1)
+        if (isRandomDrawMode && randomDrawPool.sumOf { it.size } > 1) {
+            binding.btnPreviewRedraw.visibility = View.VISIBLE
+            binding.btnPreviewRedraw.setOnClickListener { redrawRandomTheme() }
+        }
         binding.btnPreviewEditCode.setOnClickListener {
             if (currentSourceId.isNotEmpty()) {
                 codeEditorLauncher.launch(
@@ -1129,6 +1137,16 @@ $safeCustomCss
         super.onDestroy()
     }
 
+    private fun redrawRandomTheme() {
+        val picked = pickTwoStageRandom(randomDrawPool, currentRandomBucketIdx, currentSourceId)
+        if (picked == null) {
+            toast("没有更多可抽选的美化")
+            return
+        }
+        currentRandomBucketIdx = picked.first
+        loadThemeById(picked.second)
+    }
+
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
@@ -1136,15 +1154,57 @@ $safeCustomCss
     companion object {
         private const val ST_LOCAL_ORIGIN = "https://sillytavern.local/"
         private const val EXTRA_SOURCE_ID = "source_id"
+        private const val EXTRA_RANDOM_DRAW = "random_draw"
+        private const val EXTRA_RANDOM_BUCKET_IDX = "random_bucket_idx"
+        @Volatile
+        private var randomDrawPool: List<List<String>> = emptyList()
         private val assetRamCache = ConcurrentHashMap<String, ByteArray>()
         private const val DEFAULT_AI_NAME = "Seraphina"
         private const val DEFAULT_USER_NAME = "You"
         private const val DEFAULT_AI_TEXT = "欢迎回到酒馆。这是一段基于真实酒馆前端样式渲染的主题预览。"
         private const val DEFAULT_USER_TEXT = "这套美化的顶栏、气泡边框、字体和底栏看起来如何？"
 
+        fun pickTwoStageRandom(
+            pool: List<List<String>>,
+            excludeBucketIdx: Int = -1,
+            excludeId: String = ""
+        ): Pair<Int, String>? {
+            if (pool.isEmpty()) return null
+            val candidateBuckets = if (pool.size > 1 && excludeBucketIdx in pool.indices) {
+                pool.indices.filter { it != excludeBucketIdx }
+            } else {
+                pool.indices.toList()
+            }
+            val chosenBucketIdx = candidateBuckets[kotlin.random.Random.nextInt(candidateBuckets.size)]
+            val bucket = pool[chosenBucketIdx]
+            if (bucket.isEmpty()) return null
+            val candidateIds = if (bucket.size > 1 && excludeId.isNotEmpty() && excludeId in bucket) {
+                bucket.filter { it != excludeId }
+            } else {
+                bucket
+            }
+            val chosenId = candidateIds[kotlin.random.Random.nextInt(candidateIds.size)]
+            return chosenBucketIdx to chosenId
+        }
+
         fun open(context: Context, sourceId: String) {
             val intent = Intent(context, ThemePreviewActivity::class.java).apply {
                 putExtra(EXTRA_SOURCE_ID, sourceId)
+            }
+            context.startActivity(intent)
+        }
+
+        fun openRandomDraw(
+            context: Context,
+            sourceId: String,
+            pool: List<List<String>>,
+            bucketIdx: Int
+        ) {
+            randomDrawPool = pool
+            val intent = Intent(context, ThemePreviewActivity::class.java).apply {
+                putExtra(EXTRA_SOURCE_ID, sourceId)
+                putExtra(EXTRA_RANDOM_DRAW, true)
+                putExtra(EXTRA_RANDOM_BUCKET_IDX, bucketIdx)
             }
             context.startActivity(intent)
         }
