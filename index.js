@@ -606,19 +606,28 @@
 
             const vaultPaths = asArray(res.vaultTagPaths);
             const vaultThemeTags = asObject(res.vaultThemeTags) || {};
-            const vaultBgBindings = asObject(res.backgroundBindings) || {};
+            const rawVaultBgBindings = asObject(res.backgroundBindings) || {};
             const vaultBgFolders = asObject(res.vaultBackgroundFolders) || {};
+
+            // Double-guard: only pass App background bindings for themes that have NO binding in Tavern yet
+            const currentStBgBindings = asObject(payload && payload.backgroundBindings) || {};
+            const fillOnlyBgBindings = {};
+            for (const [tName, bgFile] of Object.entries(rawVaultBgBindings)) {
+                if (tName && bgFile && !currentStBgBindings[tName]) {
+                    fillOnlyBgBindings[tName] = bgFile;
+                }
+            }
 
             // Apply APP top-level background tags -> SillyTavern native background folders
             const assignedFoldersInSt = await applyBackgroundFoldersInSt(vaultBgFolders);
 
-            // Broadcast vault tags & background bindings to st-theme-companion
+            // Broadcast vault tags & fill-only background bindings to st-theme-companion
             try {
                 mainDoc.dispatchEvent(new CustomEvent('stvault:tagsSynced', {
                     detail: {
                         tagPaths: vaultPaths,
                         themeTags: vaultThemeTags,
-                        backgroundBindings: vaultBgBindings
+                        backgroundBindings: fillOnlyBgBindings
                     }
                 }));
             } catch (_) {}

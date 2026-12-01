@@ -448,7 +448,11 @@ class BackgroundRepository private constructor(private val appContext: Context) 
         return out
     }
 
-    /** Merges { themeName -> bgFileName } pulled from st-theme-companion into local bindings. */
+    /**
+     * Applies { themeName -> bgFileName } pulled from SillyTavern (Tavern is authoritative):
+     * ensures the Tavern-bound background becomes the 1st (default) item in App's binding list
+     * while preserving other bound backgrounds as secondary candidates.
+     */
     fun applyBindingsByThemeName(vaultRepo: VaultRepository, nameToBgFile: Map<String, String>): Int {
         if (nameToBgFile.isEmpty()) return 0
         val sourcesByName = vaultRepo.getAllSources().associateBy { it.name.trim().lowercase() }
@@ -458,7 +462,8 @@ class BackgroundRepository private constructor(private val appContext: Context) 
             val bg = findByFileName(bgFile) ?: continue
             synchronized(lock) {
                 val list = themeBindings.getOrPut(src.id) { mutableListOf() }
-                if (bg.id !in list) {
+                if (list.firstOrNull() != bg.id) {
+                    list.remove(bg.id)
                     list.add(0, bg.id)
                     updated++
                 }

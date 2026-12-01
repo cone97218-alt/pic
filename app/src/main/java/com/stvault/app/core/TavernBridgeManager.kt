@@ -510,13 +510,17 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
         val bgRepo = BackgroundRepository.getInstance(appContext)
         val incomingBgObj = args.optJSONObject("backgroundBindings")
         var updatedBgBindings = 0
+        val tavernExistingBgThemes = HashSet<String>()
         if (incomingBgObj != null) {
             val map = LinkedHashMap<String, String>()
             val it = incomingBgObj.keys()
             while (it.hasNext()) {
                 val tName = it.next()
                 val bgFile = incomingBgObj.optString(tName, "").trim()
-                if (tName.isNotBlank() && bgFile.isNotBlank()) map[tName] = bgFile
+                if (tName.isNotBlank() && bgFile.isNotBlank()) {
+                    map[tName] = bgFile
+                    tavernExistingBgThemes.add(tName.trim().lowercase())
+                }
             }
             updatedBgBindings = bgRepo.applyBindingsByThemeName(vaultRepo, map)
         }
@@ -565,9 +569,12 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 vaultThemeTagsObj.put(src.name, JSONArray(cleanCats))
             }
         }
+        // Never overwrite existing Tavern bindings automatically; only fill themes that have NO binding in Tavern
         val vaultBgBindingsObj = JSONObject()
         for ((tName, bgFile) in bgRepo.getBindingsByThemeName(vaultRepo)) {
-            vaultBgBindingsObj.put(tName, bgFile)
+            if (tName.trim().lowercase() !in tavernExistingBgThemes) {
+                vaultBgBindingsObj.put(tName, bgFile)
+            }
         }
         val vaultBgFoldersObj = JSONObject()
         for (bg in bgRepo.getAll()) {
