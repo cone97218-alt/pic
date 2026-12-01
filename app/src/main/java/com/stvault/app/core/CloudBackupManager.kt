@@ -115,7 +115,11 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         val coreCount: Int = 0,
         val coreBytes: Long = 0L,
         val assetsCacheCount: Int = 0,
-        val assetsCacheBytes: Long = 0L
+        val assetsCacheBytes: Long = 0L,
+        val hasSyncCache: Boolean = false,
+        val pendingNewCount: Int = 0,
+        val pendingModifiedCount: Int = 0,
+        val pendingBytes: Long = 0L
     )
 
     private data class LocalItem(
@@ -128,6 +132,51 @@ class CloudBackupManager private constructor(private val appContext: Context) {
 
     private val prefs by lazy {
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val syncedCacheFile: File by lazy {
+        File(appContext.filesDir, "cloud_backup_synced_cache.json")
+    }
+
+    private data class CachedEntry(val size: Long, val mtime: Long, val sha: String)
+
+    private fun loadSyncedCache(): MutableMap<String, CachedEntry> {
+        val map = HashMap<String, CachedEntry>()
+        if (!syncedCacheFile.isFile) return map
+        try {
+            val root = JSONObject(syncedCacheFile.readText(Charsets.UTF_8))
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val p = keys.next()
+                val raw = root.optString(p, "")
+                val parts = raw.split('|')
+                if (parts.size == 3) {
+                    val sz = parts[0].toLongOrNull() ?: continue
+                    val mt = parts[1].toLongOrNull() ?: continue
+                    val sha = parts[2]
+                    if (sha.isNotEmpty()) map[p] = CachedEntry(sz, mt, sha)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return map
+    }
+
+    private fun saveSyncedCache(map: Map<String, CachedEntry>) {
+        try {
+            val root = JSONObject()
+            for ((p, e) in map) {
+                root.put(p, "${e.size}|${e.mtime}|${e.sha}")
+            }
+            val tmp = File(syncedCacheFile.parentFile, "${syncedCacheFile.name}.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (syncedCacheFile.exists()) syncedCacheFile.delete()
+            if (!tmp.renameTo(syncedCacheFile)) {
+                tmp.copyTo(syncedCacheFile, overwrite = true)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -248,24 +297,50 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             .apply()
     }
 
-    /** Quickly counts all local files split into core data vs external image-host cache. */
+    /** Quickly counts local files split into core vs assets cache, and diffs against local synced cache. */
     fun computeLocalStats(): LocalStats {
         val vaultDir = VaultRepository.getInstance(appContext).getVaultRootDir()
         val includeAssets = getConfig().includeAssetsCache
+        val syncedCache = loadSyncedCache()
+        val hasCache = syncedCache.isNotEmpty()
+
         var coreCount = 0
         var coreBytes = 0L
         var assetsCount = 0
         var assetsBytes = 0L
+        var pendingNew = 0
+        var pendingMod = 0
+        var pendingBytes = 0L
+
+        fun checkFile(repoPath: String, f: File) {
+            if (!hasCache) return
+            val c = syncedCache[repoPath]
+            val len = f.length()
+            if (c == null) {
+                pendingNew++
+                pendingBytes += len
+            } else if (c.size != len || c.mtime != f.lastModified()) {
+                val sha = try { computeGitBlobSha(f) } catch (_: Exception) { "" }
+                if (sha != c.sha) {
+                    pendingMod++
+                    pendingBytes += len
+                }
+            }
+        }
+
         if (vaultDir.exists()) {
             vaultDir.walkTopDown().forEach { f ->
                 if (f.isFile && !shouldIgnoreVaultFile(f)) {
                     val rel = f.relativeTo(vaultDir).invariantSeparatorsPath
-                    if (isAssetsCacheRelPath(rel)) {
+                    val isAssets = isAssetsCacheRelPath(rel)
+                    if (isAssets) {
                         assetsCount++
                         assetsBytes += f.length()
+                        if (includeAssets) checkFile("vault/$rel", f)
                     } else {
                         coreCount++
                         coreBytes += f.length()
+                        checkFile("vault/$rel", f)
                     }
                 }
             }
@@ -274,10 +349,22 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         if (watchFile.isFile && watchFile.length() > 0L) {
             coreCount++
             coreBytes += watchFile.length()
+            checkFile(WATCH_REPO_PATH, watchFile)
         }
         val activeCount = if (includeAssets) coreCount + assetsCount else coreCount
         val activeBytes = if (includeAssets) coreBytes + assetsBytes else coreBytes
-        return LocalStats(activeCount, activeBytes, coreCount, coreBytes, assetsCount, assetsBytes)
+        return LocalStats(
+            fileCount = activeCount,
+            totalBytes = activeBytes,
+            coreCount = coreCount,
+            coreBytes = coreBytes,
+            assetsCacheCount = assetsCount,
+            assetsCacheBytes = assetsBytes,
+            hasSyncCache = hasCache,
+            pendingNewCount = pendingNew,
+            pendingModifiedCount = pendingMod,
+            pendingBytes = pendingBytes
+        )
     }
 
     private fun isAssetsCacheRelPath(rel: String): Boolean =
@@ -440,8 +527,17 @@ class CloudBackupManager private constructor(private val appContext: Context) {
             }
             val deletedCount = deletedPaths.size
 
+            // Seed/update local synced cache with all items already matching remoteBlobs
+            val syncedCache = loadSyncedCache()
+            for (item in localItems) {
+                if (remoteBlobs[item.repoPath] == item.gitSha && item.file != null) {
+                    syncedCache[item.repoPath] = CachedEntry(item.size, item.file.lastModified(), item.gitSha)
+                }
+            }
+
             val catalogMissing = !remoteBlobs.containsKey(CATALOG_REPO_PATH)
             if (toUpload.isEmpty() && deletedCount == 0 && !catalogMissing) {
+                saveSyncedCache(syncedCache)
                 val msg = if (skippedOversize > 0) {
                     "云端已是最新（已跳过 $skippedOversize 个超 95MB 文件）"
                 } else {
@@ -575,6 +671,14 @@ class CloudBackupManager private constructor(private val appContext: Context) {
                     if (committed != null) {
                         currentCommitSha = committed.first
                         currentTreeSha = committed.second
+                        for ((p, sha) in batchUploadedShas) {
+                            val li = localMap[p]
+                            if (li?.file != null) {
+                                syncedCache[p] = CachedEntry(li.size, li.file.lastModified(), sha)
+                            }
+                        }
+                        for (delP in deleteNow) syncedCache.remove(delP)
+                        saveSyncedCache(syncedCache)
                     } else if (!rateLimited.get()) {
                         return failAndLog(
                             trigger,

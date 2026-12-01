@@ -202,7 +202,7 @@
                             android:layout_weight="1"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
-                            android:text="历史 / 恢复"
+                            android:text="云端恢复"
                             android:textColor="@color/text_primary"
                             android:textSize="13.5sp"
                             app:cornerRadius="10dp"

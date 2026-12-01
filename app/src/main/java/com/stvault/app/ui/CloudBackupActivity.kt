@@ -146,13 +146,18 @@ class CloudBackupActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val stats = withContext(Dispatchers.IO) { mgr.computeLocalStats() }
             val includeAssets = mgr.getConfig().includeAssetsCache
-            binding.tvLocalStats.text = if (includeAssets) {
-                "本次将同步 ${stats.fileCount} 个文件（${CloudBackupManager.formatBytes(stats.totalBytes)}）" +
-                    "\n核心 ${stats.coreCount} 个 (${CloudBackupManager.formatBytes(stats.coreBytes)}) + 图床缓存 ${stats.assetsCacheCount} 个 (${CloudBackupManager.formatBytes(stats.assetsCacheBytes)})"
-            } else {
-                "本次将同步核心数据 ${stats.coreCount} 个（${CloudBackupManager.formatBytes(stats.coreBytes)}）" +
-                    "\n已跳过图床外链缓存 ${stats.assetsCacheCount} 个（${CloudBackupManager.formatBytes(stats.assetsCacheBytes)}）· 每 200 文件自动断点保存"
+            val pendingTotal = stats.pendingNewCount + stats.pendingModifiedCount
+            val line1 = when {
+                !stats.hasSyncCache -> "同步范围共 ${stats.fileCount} 个文件（${CloudBackupManager.formatBytes(stats.totalBytes)}）"
+                pendingTotal == 0 -> "云端已是最新（0 个待上传） · 范围共 ${stats.fileCount} 个文件"
+                else -> "待上传：新增 ${stats.pendingNewCount} · 修改 ${stats.pendingModifiedCount}（${CloudBackupManager.formatBytes(stats.pendingBytes)}）"
             }
+            val line2 = if (includeAssets) {
+                "核心 ${stats.coreCount} 个 + 图床缓存 ${stats.assetsCacheCount} 个（共 ${CloudBackupManager.formatBytes(stats.totalBytes)}）"
+            } else {
+                "核心 ${stats.coreCount} 个（${CloudBackupManager.formatBytes(stats.coreBytes)}） · 已跳过图床缓存 ${stats.assetsCacheCount} 个"
+            }
+            binding.tvLocalStats.text = "$line1\n$line2"
         }
     }
 
@@ -311,37 +316,81 @@ class CloudBackupActivity : AppCompatActivity() {
                 toast("该存档中未找到可单独找回的资源索引")
                 return@launch
             }
-            val byKey = LinkedHashMap<String, CloudBackupManager.SnapshotItem>()
-            val pickerItems = entries.mapIndexed { idx, e ->
-                val k = "$idx:${e.repoPath}"
-                byKey[k] = e
-                PickerItem(
-                    id = k,
-                    title = "[${e.moduleLabel}] ${e.name}",
-                    subtitle = "${e.subtitle} · ${e.fileName}"
-                )
-            }
-            VaultSheets.searchablePicker(
-                ctx = this@CloudBackupActivity,
-                title = "搜索要找回的资源（共 ${entries.size} 项）",
-                items = pickerItems,
-                searchHint = "输入美化/角色/世界书/预设/背景名..."
-            ) { picked ->
-                val target = byKey[picked.id] ?: return@searchablePicker
-                VaultSheets.confirm(
-                    ctx = this@CloudBackupActivity,
-                    title = "找回「${target.name}」？",
-                    message = "将从云端单独下载该 [${target.moduleLabel}] 文件并重新导入本地酒馆匣，不影响其他资源。",
-                    confirmText = "立即找回"
+
+            // Group by module first so even 10,000+ entries stay instant and effortless to browse
+            val grouped = entries.groupBy { it.module }
+            val moduleOrder = listOf(
+                "themes" to "美化主题",
+                "characters" to "角色卡",
+                "worldbooks" to "世界书",
+                "presets" to "预设",
+                "components" to "样式组件 / 正则",
+                "backgrounds" to "背景图"
+            )
+            val actions = mutableListOf<SheetAction>()
+            actions.add(
+                SheetAction(
+                    label = "全部资源（${entries.size}）",
+                    subtitle = "在所有模块中直接按名称搜索"
                 ) {
-                    setBusyState(true, "正在下载并找回「${target.name}」...")
-                    lifecycleScope.launch {
-                        val (_, msg) = withContext(Dispatchers.IO) { mgr.restoreSingleItem(target) }
-                        setBusyState(false)
-                        refreshOverviewAndLogs()
-                        loadLocalStatsAsync()
-                        toast(msg)
-                    }
+                    showFilteredSingleRestoreSearch("全部资源", entries)
+                }
+            )
+            for ((modKey, modTitle) in moduleOrder) {
+                val list = grouped[modKey].orEmpty()
+                if (list.isNotEmpty()) {
+                    actions.add(
+                        SheetAction(
+                            label = "$modTitle（${list.size}）",
+                            subtitle = "仅搜索该模块下的历史资源"
+                        ) {
+                            showFilteredSingleRestoreSearch(modTitle, list)
+                        }
+                    )
+                }
+            }
+            VaultSheets.actionList(
+                ctx = this@CloudBackupActivity,
+                title = "按模块查找要找回的资源",
+                actions = actions
+            )
+        }
+    }
+
+    private fun showFilteredSingleRestoreSearch(
+        title: String,
+        entries: List<CloudBackupManager.SnapshotItem>
+    ) {
+        val byKey = LinkedHashMap<String, CloudBackupManager.SnapshotItem>()
+        val pickerItems = entries.mapIndexed { idx, e ->
+            val k = "$idx:${e.repoPath}"
+            byKey[k] = e
+            PickerItem(
+                id = k,
+                title = e.name,
+                subtitle = "${e.subtitle} · ${e.fileName}"
+            )
+        }
+        VaultSheets.searchablePicker(
+            ctx = this,
+            title = "$title（${entries.size}）",
+            items = pickerItems,
+            searchHint = "输入关键词即时筛选..."
+        ) { picked ->
+            val target = byKey[picked.id] ?: return@searchablePicker
+            VaultSheets.confirm(
+                ctx = this,
+                title = "找回「${target.name}」？",
+                message = "将从云端单独下载该 [${target.moduleLabel}] 文件并重新导入本地酒馆匣，不影响其他资源。",
+                confirmText = "立即找回"
+            ) {
+                setBusyState(true, "正在下载并找回「${target.name}」...")
+                lifecycleScope.launch {
+                    val (_, msg) = withContext(Dispatchers.IO) { mgr.restoreSingleItem(target) }
+                    setBusyState(false)
+                    refreshOverviewAndLogs()
+                    loadLocalStatsAsync()
+                    toast(msg)
                 }
             }
         }
