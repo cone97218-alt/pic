@@ -1320,6 +1320,26 @@ class VaultRepository private constructor(private val appContext: Context) {
         return seriesCount to themeCount
     }
 
+    fun isSearchIncludeCodeEnabled(): Boolean =
+        appContext.getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
+            .getBoolean("search_include_code", false)
+
+    fun readCachedSourceTextForSearch(source: SourceRecord): String {
+        return try {
+            val cachedFile = resolveSourceFile(source.id, source.category)
+            if (cachedFile.exists() && cachedFile.length() > 0L) {
+                return cachedFile.readText(Charsets.UTF_8)
+            }
+            val legacyCached = File(legacySourcesDir, "${source.id}.txt")
+            if (legacyCached.exists() && legacyCached.length() > 0L) {
+                return legacyCached.readText(Charsets.UTF_8)
+            }
+            ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun searchSourceRows(
         query: String,
         filter: String = "all",
@@ -1328,6 +1348,7 @@ class VaultRepository private constructor(private val appContext: Context) {
         sortBy: String = "newest"
     ): List<SourceRowUi> {
         val q = query.trim().lowercase()
+        val includeCode = q.length >= 2 && isSearchIncludeCodeEnabled()
         synchronized(lock) {
             var list = sourcesMap.values.asSequence()
             if (categoryFilter.isNotBlank()) {
@@ -1342,7 +1363,8 @@ class VaultRepository private constructor(private val appContext: Context) {
                         s.fileName.lowercase().contains(q) ||
                         s.variantTag.lowercase().contains(q) ||
                         s.categories.any { it.lowercase().contains(q) } ||
-                        s.urls.any { it.lowercase().contains(q) }
+                        s.urls.any { it.lowercase().contains(q) } ||
+                        (includeCode && readCachedSourceTextForSearch(s).lowercase().contains(q))
                 }
             }
             val rawRows = list.map { s ->

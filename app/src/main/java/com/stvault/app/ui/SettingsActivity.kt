@@ -104,6 +104,11 @@ class SettingsActivity : AppCompatActivity() {
         binding.swGroupVersions.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("group_versions", isChecked).apply()
         }
+        binding.swSearchIncludeCode.isChecked = prefs.getBoolean("search_include_code", false)
+        binding.swSearchIncludeCode.setOnCheckedChangeListener { v, isChecked ->
+            UxHelpers.hapticTick(v)
+            prefs.edit().putBoolean("search_include_code", isChecked).apply()
+        }
         binding.swAutoHideScrollFab.isChecked = UxHelpers.isAutoHideScrollFab(this)
         binding.swAutoHideScrollFab.setOnCheckedChangeListener { v, isChecked ->
             UxHelpers.hapticTick(v)

@@ -630,11 +630,16 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         }
     }
 
+    fun isSearchIncludeCodeEnabled(): Boolean =
+        appContext.getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
+            .getBoolean("search_include_code", false)
+
     private fun getCharacterSearchDoc(c: CharacterRecord): List<SearchSection> {
         val f = getCharacterFile(c)
         if (!f.exists()) return emptyList()
         val lm = f.lastModified()
-        val key = "char:${c.id}"
+        val includeCode = isSearchIncludeCodeEnabled()
+        val key = "char:${c.id}:$includeCode"
         searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
         val parsed = parseCharacterDetail(c) ?: return emptyList()
         val secs = mutableListOf<SearchSection>()
@@ -656,12 +661,21 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             if (e.keys.isNotEmpty()) addSection(secs, tag, e.keys.joinToString(", "), targetTab = "book", targetKey = eKey)
             addSection(secs, tag, e.content, targetTab = "book", targetKey = eKey)
         }
-        // Only match embedded regex/helper names, never their code
         parsed.embeddedRegexScripts.forEach { rx ->
             addSection(secs, "命中内置正则", rx.name, nameOnly = true, targetTab = "scripts", targetKey = "rx:${rx.name}")
+            if (includeCode) {
+                val rxTag = if (rx.name.isNotBlank()) "命中内置正则代码「${rx.name.take(16)}」" else "命中内置正则代码"
+                addSection(secs, rxTag, rx.findRegex, targetTab = "scripts", targetKey = "rx:${rx.name}")
+                addSection(secs, rxTag, rx.replaceString, targetTab = "scripts", targetKey = "rx:${rx.name}")
+            }
         }
         parsed.embeddedHelperScripts.forEach { hs ->
             addSection(secs, "命中内置脚本", hs.name, nameOnly = true, targetTab = "scripts", targetKey = "hs:${hs.name}")
+            if (includeCode) {
+                val hsTag = if (hs.name.isNotBlank()) "命中内置脚本代码「${hs.name.take(16)}」" else "命中内置脚本代码"
+                addSection(secs, hsTag, hs.info, targetTab = "scripts", targetKey = "hs:${hs.name}")
+                addSection(secs, hsTag, hs.content, targetTab = "scripts", targetKey = "hs:${hs.name}")
+            }
         }
         trimSearchCacheIfNeeded()
         searchDocCache[key] = CachedSearchDoc(lm, secs)
@@ -693,7 +707,8 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         val f = getPresetFile(p)
         if (!f.exists()) return emptyList()
         val lm = f.lastModified()
-        val key = "preset:${p.id}"
+        val includeCode = isSearchIncludeCodeEnabled()
+        val key = "preset:${p.id}:$includeCode"
         searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
         val parsed = parsePresetDetail(p) ?: return emptyList()
         val secs = mutableListOf<SearchSection>()
@@ -704,12 +719,21 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             addSection(secs, tag, pr.name, nameOnly = true, targetTab = tab, targetKey = pr.identifier)
             addSection(secs, tag, pr.content, targetTab = tab, targetKey = pr.identifier)
         }
-        // Embedded regex & TavernHelper inside presets: match names only, skip code
         parsed.embeddedRegexScripts.forEach { rx ->
             addSection(secs, "命中内置正则", rx.name, nameOnly = true, targetTab = "scripts", targetKey = "rx:${rx.name}")
+            if (includeCode) {
+                val rxTag = if (rx.name.isNotBlank()) "命中内置正则代码「${rx.name.take(16)}」" else "命中内置正则代码"
+                addSection(secs, rxTag, rx.findRegex, targetTab = "scripts", targetKey = "rx:${rx.name}")
+                addSection(secs, rxTag, rx.replaceString, targetTab = "scripts", targetKey = "rx:${rx.name}")
+            }
         }
         parsed.embeddedHelperScripts.forEach { hs ->
             addSection(secs, "命中内置脚本", hs.name, nameOnly = true, targetTab = "scripts", targetKey = "hs:${hs.name}")
+            if (includeCode) {
+                val hsTag = if (hs.name.isNotBlank()) "命中内置脚本代码「${hs.name.take(16)}」" else "命中内置脚本代码"
+                addSection(secs, hsTag, hs.info, targetTab = "scripts", targetKey = "hs:${hs.name}")
+                addSection(secs, hsTag, hs.content, targetTab = "scripts", targetKey = "hs:${hs.name}")
+            }
         }
         trimSearchCacheIfNeeded()
         searchDocCache[key] = CachedSearchDoc(lm, secs)
@@ -717,38 +741,42 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
     }
 
     private fun getComponentSearchDoc(comp: ComponentRecord): List<SearchSection> {
-        // Only full-text index Docs and Quick Replies; skip regex & TavernHelper code
-        if (comp.type != "doc" && comp.type != "qr") return emptyList()
+        val includeCode = isSearchIncludeCodeEnabled()
+        if (!includeCode && comp.type != "doc" && comp.type != "qr") return emptyList()
         val f = getComponentFile(comp)
         if (!f.exists()) return emptyList()
         val lm = f.lastModified()
-        val key = "comp:${comp.id}"
+        val key = "comp:${comp.id}:$includeCode"
         searchDocCache[key]?.let { if (it.lastModified == lm) return it.sections }
         val raw = try { f.readText(Charsets.UTF_8) } catch (_: Exception) { "" }
         if (raw.isBlank()) return emptyList()
         val secs = mutableListOf<SearchSection>()
-        if (comp.type == "doc") {
-            addSection(secs, "命中文档", raw)
-        } else {
-            // QR: parse qrList label/title/message; fallback to raw text if non-standard
-            val parsedOk = try {
-                val root = JSONObject(raw)
-                val arr = root.optJSONArray("qrList")
-                if (arr != null && arr.length() > 0) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optJSONObject(i) ?: continue
-                        val lbl = item.optString("label", "").ifBlank { item.optString("title", "") }.take(18)
-                        val tag = if (lbl.isNotEmpty()) "命中QR「$lbl」" else "命中QR"
-                        addSection(secs, tag, item.optString("label", ""), nameOnly = true)
-                        addSection(secs, tag, item.optString("title", ""))
-                        addSection(secs, tag, item.optString("message", ""))
-                    }
-                    true
-                } else false
-            } catch (_: Exception) {
-                false
+        when (comp.type) {
+            "doc" -> addSection(secs, "命中文档", raw)
+            "qr" -> {
+                // QR: parse qrList label/title/message; fallback to raw text if non-standard
+                val parsedOk = try {
+                    val root = JSONObject(raw)
+                    val arr = root.optJSONArray("qrList")
+                    if (arr != null && arr.length() > 0) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val lbl = item.optString("label", "").ifBlank { item.optString("title", "") }.take(18)
+                            val tag = if (lbl.isNotEmpty()) "命中QR「$lbl」" else "命中QR"
+                            addSection(secs, tag, item.optString("label", ""), nameOnly = true)
+                            addSection(secs, tag, item.optString("title", ""))
+                            addSection(secs, tag, item.optString("message", ""))
+                        }
+                        true
+                    } else false
+                } catch (_: Exception) {
+                    false
+                }
+                if (!parsedOk) addSection(secs, "命中QR", raw)
             }
-            if (!parsedOk) addSection(secs, "命中QR", raw)
+            "regex" -> addSection(secs, "命中正则代码", raw)
+            "helper" -> addSection(secs, "命中脚本代码", raw)
+            else -> addSection(secs, "命中源码", raw)
         }
         trimSearchCacheIfNeeded()
         searchDocCache[key] = CachedSearchDoc(lm, secs)
@@ -896,6 +924,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
     ): List<GlobalSearchHit> {
         val q = query.trim().lowercase()
         if (q.length < 2) return emptyList()
+        val includeCode = isSearchIncludeCodeEnabled()
         val extra = mutableListOf<GlobalSearchHit>()
 
         // 1. Presets
@@ -918,10 +947,10 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             }
         }
 
-        // 3. Components (Doc & QR full-text only)
+        // 3. Components (Doc & QR by default; also regex & helper when includeCode is enabled)
         for (comp in getAllComponents()) {
             if (!isActiveCheck() || extra.size >= maxAdded) return extra
-            if (comp.type != "doc" && comp.type != "qr") continue
+            if (!includeCode && comp.type != "doc" && comp.type != "qr") continue
             if ("components:${comp.id}" in alreadyHitKeys) continue
             val m = matchSectionsWithTarget(getComponentSearchDoc(comp), q)
             if (m != null) {
@@ -936,6 +965,18 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
             val m = matchSectionsWithTarget(getCharacterSearchDoc(c), q)
             if (m != null) {
                 extra.add(GlobalSearchHit("characters", c.id, c.name, m.reason, "角色卡", m.targetTab, m.targetKey))
+            }
+        }
+
+        // 5. Themes raw CSS/JSON source (only when includeCode is enabled)
+        if (includeCode) {
+            for (s in vaultRepo.searchSources("")) {
+                if (!isActiveCheck() || extra.size >= maxAdded) return extra
+                if ("themes:${s.id}" in alreadyHitKeys) continue
+                val raw = vaultRepo.readCachedSourceTextForSearch(s)
+                if (raw.isNotEmpty() && raw.lowercase().contains(q)) {
+                    extra.add(GlobalSearchHit("themes", s.id, s.name, "命中美化源码", "美化"))
+                }
             }
         }
 
@@ -2159,6 +2200,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         if (q.isEmpty()) return base
         val primary = mutableListOf<ComponentRecord>()
         val secondary = mutableListOf<ComponentRecord>()
+        val includeCode = isSearchIncludeCodeEnabled()
         for (comp in base) {
             val metaMatch = comp.name.lowercase().contains(q) ||
                 comp.fileName.lowercase().contains(q) ||
@@ -2167,7 +2209,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
                 comp.categories.any { c -> c.lowercase().contains(q) }
             if (metaMatch) {
                 primary.add(comp)
-            } else if (q.length >= 2 && (comp.type == "doc" || comp.type == "qr") &&
+            } else if (q.length >= 2 && (includeCode || comp.type == "doc" || comp.type == "qr") &&
                 matchSections(getComponentSearchDoc(comp), q) != null
             ) {
                 secondary.add(comp)
