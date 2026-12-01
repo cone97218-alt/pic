@@ -46,19 +46,14 @@ class CategoryManager private constructor(context: Context) {
     }
 
     private fun save() {
-        val json = synchronized(lock) {
-            val root = JSONObject()
-            for ((scope, list) in scopeMap) {
-                root.put(scope, JSONArray(list.sorted()))
+        AsyncDiskWriter.schedule("categories_index", file) {
+            synchronized(lock) {
+                val root = JSONObject()
+                for ((scope, list) in scopeMap) {
+                    root.put(scope, JSONArray(list.sorted()))
+                }
+                root.toString(2)
             }
-            root.toString(2)
-        }
-        try {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "categories.json.tmp")
-            tmp.writeText(json, Charsets.UTF_8)
-            tmp.renameTo(file)
-        } catch (_: Exception) {
         }
     }
 

@@ -36,17 +36,19 @@ class BackgroundGridAdapter(
     private var selectedIds: Set<String> = emptySet()
 
     fun submitList(list: List<BackgroundRecord>) {
+        val old = items
         items = list
-        notifyDataSetChanged()
+        AdapterDiffUtils.dispatchDiff(this, old, list) { it.id }
     }
 
     fun getVisibleIds(): List<String> = items.map { it.id }
 
     fun updateSelection(mode: Boolean, selected: Set<String>) {
-        val changed = selectionMode != mode || selectedIds != selected
+        val oldMode = selectionMode
+        val oldSel = selectedIds
         selectionMode = mode
-        selectedIds = selected
-        if (changed) notifyDataSetChanged()
+        selectedIds = selected.toSet()
+        AdapterDiffUtils.dispatchSelectionDiff(this, items, oldMode, mode, oldSel, selectedIds) { it.id }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -143,7 +145,8 @@ class BackgroundGridAdapter(
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
         val rec = items[position]
-        val f = bgRepo.getFile(rec)
+        val f = bgRepo.getThumbOrFile(rec)
+        bgRepo.ensureThumbAsync(rec)
         Glide.with(holder.iv)
             .load(f)
             .override(420, 420)

@@ -3,6 +3,7 @@ package com.stvault.app.core
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -28,6 +29,7 @@ class BackgroundRepository private constructor(private val appContext: Context) 
 
     private val lock = Any()
     private val rootDir = File(VaultRepository.getInstance(appContext).getVaultRootDir(), "backgrounds")
+    private val thumbsDir = File(rootDir, "thumbs")
     private val indexFile = File(rootDir, "backgrounds_index.json")
     private val bindingsFile = File(rootDir, "theme_bg_bindings.json")
 
@@ -112,51 +114,89 @@ class BackgroundRepository private constructor(private val appContext: Context) 
     }
 
     private fun saveIndex() {
-        val json = synchronized(lock) {
-            val arr = JSONArray()
-            for (b in bgMap.values) {
-                arr.put(JSONObject().apply {
-                    put("id", b.id)
-                    put("name", b.name)
-                    put("fileName", b.fileName)
-                    put("imageFile", b.imageFile)
-                    put("fileSize", b.fileSize)
-                    put("contentHash", b.contentHash)
-                    put("addedAt", b.addedAt)
-                    if (b.categories.isNotEmpty()) {
-                        put("categories", JSONArray(b.categories))
-                    }
-                })
+        AsyncDiskWriter.schedule("bg_index", indexFile) {
+            synchronized(lock) {
+                val arr = JSONArray()
+                for (b in bgMap.values) {
+                    arr.put(JSONObject().apply {
+                        put("id", b.id)
+                        put("name", b.name)
+                        put("fileName", b.fileName)
+                        put("imageFile", b.imageFile)
+                        put("fileSize", b.fileSize)
+                        put("contentHash", b.contentHash)
+                        put("addedAt", b.addedAt)
+                        if (b.categories.isNotEmpty()) {
+                            put("categories", JSONArray(b.categories))
+                        }
+                    })
+                }
+                arr.toString()
             }
-            arr.toString()
-        }
-        try {
-            rootDir.mkdirs()
-            val tmp = File(rootDir, "backgrounds_index.json.tmp")
-            tmp.writeText(json, Charsets.UTF_8)
-            tmp.renameTo(indexFile)
-        } catch (_: Exception) {
         }
     }
 
     private fun saveBindings() {
-        val json = synchronized(lock) {
-            val obj = JSONObject()
-            for ((k, v) in themeBindings) {
-                if (v.isNotEmpty()) obj.put(k, JSONArray(v))
+        AsyncDiskWriter.schedule("bg_bindings", bindingsFile) {
+            synchronized(lock) {
+                val obj = JSONObject()
+                for ((k, v) in themeBindings) {
+                    if (v.isNotEmpty()) obj.put(k, JSONArray(v))
+                }
+                obj.toString()
             }
-            obj.toString()
-        }
-        try {
-            rootDir.mkdirs()
-            val tmp = File(rootDir, "theme_bg_bindings.json.tmp")
-            tmp.writeText(json, Charsets.UTF_8)
-            tmp.renameTo(bindingsFile)
-        } catch (_: Exception) {
         }
     }
 
     fun getFile(rec: BackgroundRecord): File = File(rootDir, rec.imageFile)
+
+    /** Returns an existing lightweight WebP thumbnail, or falls back to the original image file. */
+    fun getThumbOrFile(rec: BackgroundRecord): File {
+        val thumb = File(thumbsDir, "${rec.id}.webp")
+        if (thumb.isFile && thumb.length() > 64L) return thumb
+        return getFile(rec)
+    }
+
+    /** Generates a compact 420px WebP thumbnail on a background thread if missing. */
+    fun ensureThumbAsync(rec: BackgroundRecord) {
+        val thumb = File(thumbsDir, "${rec.id}.webp")
+        if (thumb.isFile && thumb.length() > 64L) return
+        val src = getFile(rec)
+        if (!src.isFile) return
+        com.stvault.app.STVaultApp.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                if (thumb.isFile && thumb.length() > 64L) return@launch
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(src.absolutePath, opts)
+                val maxDim = maxOf(opts.outWidth, opts.outHeight)
+                if (maxDim <= 0) return@launch
+                var sample = 1
+                while (maxDim / (sample * 2) >= 420) sample *= 2
+                val decOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = android.graphics.BitmapFactory.decodeFile(src.absolutePath, decOpts) ?: return@launch
+                try {
+                    thumbsDir.mkdirs()
+                    val tmp = File(thumbsDir, "${rec.id}.webp.tmp")
+                    tmp.outputStream().use { out ->
+                        @Suppress("DEPRECATION")
+                        val fmt = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            android.graphics.Bitmap.CompressFormat.WEBP_LOSSY
+                        } else {
+                            android.graphics.Bitmap.CompressFormat.WEBP
+                        }
+                        bmp.compress(fmt, 80, out)
+                    }
+                    if (!tmp.renameTo(thumb)) {
+                        tmp.copyTo(thumb, overwrite = true)
+                        tmp.delete()
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     fun getAll(
         query: String = "",
@@ -349,6 +389,7 @@ class BackgroundRepository private constructor(private val appContext: Context) 
             r
         } ?: return false
         try { getFile(removed).delete() } catch (_: Exception) {}
+        try { File(thumbsDir, "${removed.id}.webp").delete() } catch (_: Exception) {}
         saveIndex()
         saveBindings()
         return true

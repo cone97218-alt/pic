@@ -1,8 +1,10 @@
 package com.stvault.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
+import com.stvault.app.core.AsyncDiskWriter
 import com.stvault.app.core.CloudBackupWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,13 @@ class STVaultApp : Application() {
         try {
             CloudBackupWorker.applySchedule(this)
         } catch (_: Exception) {
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            AsyncDiskWriter.flushAllAsync()
         }
     }
 

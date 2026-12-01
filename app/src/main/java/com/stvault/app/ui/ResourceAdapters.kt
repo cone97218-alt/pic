@@ -48,14 +48,17 @@ class WorldBooksAdapter(
     private var selectedIds: Set<String> = emptySet()
 
     fun submitList(list: List<GroupedItem<WorldBookRecord>>) {
+        val old = items
         items = list
-        notifyDataSetChanged()
+        AdapterDiffUtils.dispatchDiff(this, old, list) { it.primary.id }
     }
 
     fun updateSelection(enabled: Boolean, selected: Set<String>) {
+        val oldMode = selectionMode
+        val oldSel = selectedIds
         selectionMode = enabled
-        selectedIds = selected
-        notifyDataSetChanged()
+        selectedIds = selected.toSet()
+        AdapterDiffUtils.dispatchSelectionDiff(this, items, oldMode, enabled, oldSel, selectedIds) { it.primary.id }
     }
 
     fun getVisibleIds(): List<String> = items.map { it.primary.id }
@@ -126,14 +129,17 @@ class PresetsAdapter(
     private var selectedIds: Set<String> = emptySet()
 
     fun submitList(list: List<GroupedItem<PresetRecord>>) {
+        val old = items
         items = list
-        notifyDataSetChanged()
+        AdapterDiffUtils.dispatchDiff(this, old, list) { it.primary.id }
     }
 
     fun updateSelection(enabled: Boolean, selected: Set<String>) {
+        val oldMode = selectionMode
+        val oldSel = selectedIds
         selectionMode = enabled
-        selectedIds = selected
-        notifyDataSetChanged()
+        selectedIds = selected.toSet()
+        AdapterDiffUtils.dispatchSelectionDiff(this, items, oldMode, enabled, oldSel, selectedIds) { it.primary.id }
     }
 
     fun getVisibleIds(): List<String> = items.map { it.primary.id }
@@ -200,14 +206,17 @@ class ComponentsAdapter(
     private var selectedIds: Set<String> = emptySet()
 
     fun submitList(list: List<GroupedItem<ComponentRecord>>) {
+        val old = items
         items = list
-        notifyDataSetChanged()
+        AdapterDiffUtils.dispatchDiff(this, old, list) { it.primary.id }
     }
 
     fun updateSelection(enabled: Boolean, selected: Set<String>) {
+        val oldMode = selectionMode
+        val oldSel = selectedIds
         selectionMode = enabled
-        selectedIds = selected
-        notifyDataSetChanged()
+        selectedIds = selected.toSet()
+        AdapterDiffUtils.dispatchSelectionDiff(this, items, oldMode, enabled, oldSel, selectedIds) { it.primary.id }
     }
 
     fun getVisibleIds(): List<String> = items.map { it.primary.id }

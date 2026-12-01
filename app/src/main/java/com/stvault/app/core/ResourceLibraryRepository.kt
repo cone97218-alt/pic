@@ -2408,10 +2408,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
     }
 
     private fun atomicWrite(target: File, content: String) {
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        tmp.writeText(content, Charsets.UTF_8)
-        tmp.renameTo(target)
+        AsyncDiskWriter.schedule("res_${target.absolutePath}", target, delayMs = 240L) { content }
     }
 
     companion object {

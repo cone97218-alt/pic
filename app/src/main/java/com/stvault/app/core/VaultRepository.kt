@@ -289,52 +289,49 @@ class VaultRepository private constructor(private val appContext: Context) {
     }
 
     fun saveIndex() {
-        val snapshotJson: String
-        synchronized(lock) {
-            val root = JSONObject()
-            root.put("version", 2)
+        synchronized(lock) { refreshStatsLocked() }
+        AsyncDiskWriter.schedule("vault_index", indexFile) {
+            synchronized(lock) {
+                val root = JSONObject()
+                root.put("version", 2)
 
-            val urlsObj = JSONObject()
-            for ((u, rec) in urlsMap) {
-                val o = JSONObject()
-                o.put("hash", rec.hash)
-                o.put("file", rec.file)
-                o.put("mime", rec.mime)
-                o.put("size", rec.size)
-                o.put("status", rec.status.raw)
-                o.put("error", rec.error)
-                o.put("updatedAt", rec.updatedAt)
-                o.put("sources", JSONArray(rec.sources))
-                urlsObj.put(u, o)
-            }
-            root.put("urls", urlsObj)
+                val urlsObj = JSONObject()
+                for ((u, rec) in urlsMap) {
+                    val o = JSONObject()
+                    o.put("hash", rec.hash)
+                    o.put("file", rec.file)
+                    o.put("mime", rec.mime)
+                    o.put("size", rec.size)
+                    o.put("status", rec.status.raw)
+                    o.put("error", rec.error)
+                    o.put("updatedAt", rec.updatedAt)
+                    o.put("sources", JSONArray(rec.sources))
+                    urlsObj.put(u, o)
+                }
+                root.put("urls", urlsObj)
 
-            val srcObj = JSONObject()
-            for ((id, s) in sourcesMap) {
-                val o = JSONObject()
-                o.put("name", s.name)
-                o.put("docUri", s.docUri)
-                o.put("isJson", s.isJson)
-                o.put("urls", JSONArray(s.urls))
-                o.put("scannedAt", s.scannedAt)
-                o.put("contentHash", s.contentHash)
-                o.put("category", s.category)
-                o.put("folderName", s.folderName)
-                o.put("categories", JSONArray(s.categories))
-                if (s.fileName.isNotEmpty()) o.put("fileName", s.fileName)
-                if (s.seriesKey.isNotEmpty()) o.put("seriesKey", s.seriesKey)
-                if (s.seriesName.isNotEmpty()) o.put("seriesName", s.seriesName)
-                if (s.variantTag.isNotEmpty()) o.put("variantTag", s.variantTag)
-                srcObj.put(id, o)
+                val srcObj = JSONObject()
+                for ((id, s) in sourcesMap) {
+                    val o = JSONObject()
+                    o.put("name", s.name)
+                    o.put("docUri", s.docUri)
+                    o.put("isJson", s.isJson)
+                    o.put("urls", JSONArray(s.urls))
+                    o.put("scannedAt", s.scannedAt)
+                    o.put("contentHash", s.contentHash)
+                    o.put("category", s.category)
+                    o.put("folderName", s.folderName)
+                    o.put("categories", JSONArray(s.categories))
+                    if (s.fileName.isNotEmpty()) o.put("fileName", s.fileName)
+                    if (s.seriesKey.isNotEmpty()) o.put("seriesKey", s.seriesKey)
+                    if (s.seriesName.isNotEmpty()) o.put("seriesName", s.seriesName)
+                    if (s.variantTag.isNotEmpty()) o.put("variantTag", s.variantTag)
+                    srcObj.put(id, o)
+                }
+                root.put("sources", srcObj)
+                root.toString()
             }
-            root.put("sources", srcObj)
-            snapshotJson = root.toString()
-            refreshStatsLocked()
         }
-
-        val tmp = File(vaultDir, "index.json.tmp")
-        tmp.writeText(snapshotJson, Charsets.UTF_8)
-        tmp.renameTo(indexFile)
     }
 
     private fun refreshStatsLocked() {

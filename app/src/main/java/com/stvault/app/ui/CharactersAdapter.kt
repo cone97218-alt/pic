@@ -24,14 +24,17 @@ class CharactersAdapter(
     private var selectedIds: Set<String> = emptySet()
 
     fun submitList(list: List<GroupedItem<CharacterRecord>>) {
+        val old = items
         items = list
-        notifyDataSetChanged()
+        AdapterDiffUtils.dispatchDiff(this, old, list) { it.primary.id }
     }
 
     fun updateSelection(enabled: Boolean, selected: Set<String>) {
+        val oldMode = selectionMode
+        val oldSel = selectedIds
         selectionMode = enabled
-        selectedIds = selected
-        notifyDataSetChanged()
+        selectedIds = selected.toSet()
+        AdapterDiffUtils.dispatchSelectionDiff(this, items, oldMode, enabled, oldSel, selectedIds) { it.primary.id }
     }
 
     fun getVisibleIds(): List<String> = items.map { it.primary.id }

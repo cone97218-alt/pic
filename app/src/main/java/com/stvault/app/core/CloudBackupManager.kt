@@ -368,7 +368,7 @@ class CloudBackupManager private constructor(private val appContext: Context) {
     }
 
     private fun isAssetsCacheRelPath(rel: String): Boolean =
-        rel.startsWith("assets/") || rel.startsWith("images/")
+        rel.startsWith("assets/") || rel.startsWith("images/") || rel.startsWith("backgrounds/thumbs/")
 
     /**
      * Validates GitHub token and ensures the target PRIVATE repository exists.
@@ -460,6 +460,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         }
         cancelRequested.set(false)
         try {
+            // Ensure all pending debounced repository writes hit disk before scanning
+            AsyncDiskWriter.flushAllBlocking()
             val cfg = getConfig()
             if (!cfg.isConfigured) {
                 return BackupResult(false, message = "尚未配置 GitHub 私有仓库")
@@ -1033,6 +1035,8 @@ class CloudBackupManager private constructor(private val appContext: Context) {
         }
         cancelRequested.set(false)
         try {
+            // Ensure all pending debounced repository writes hit disk before scanning
+            AsyncDiskWriter.flushAllBlocking()
             val cfg = getConfig()
             if (!cfg.isConfigured) return RestoreResult(false, "尚未配置 GitHub 私有仓库")
             val (owner, repo, branch) = resolveAndVerifyPrivateRepo(cfg)
