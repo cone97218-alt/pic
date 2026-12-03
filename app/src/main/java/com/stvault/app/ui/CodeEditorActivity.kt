@@ -206,6 +206,10 @@ class CodeEditorActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (showingMdPreview) {
+            toggleMdPreviewMode()
+            return
+        }
         confirmExit()
     }
 
@@ -300,9 +304,22 @@ class CodeEditorActivity : AppCompatActivity() {
 
     // ==================== MODE TOGGLE & MD TOOLBAR ====================
 
+    private fun findFirstMultiEditInVisual(): EditText? {
+        fun search(v: View): EditText? {
+            if (v is EditText && !v.isSingleLine) return v
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    search(v.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
+        }
+        return search(binding.containerVisualSections)
+    }
+
     private fun toggleMdPreviewMode() {
         if (!showingMdPreview) {
-            val targetEt = activeMdEdit ?: findActiveMultiEditText()
+            val targetEt = activeMdEdit ?: findActiveMultiEditText() ?: findFirstMultiEditInVisual()
             val text = targetEt?.text?.toString() ?: plainText
             hideKeyboard()
             binding.layoutMdToolbar.visibility = View.GONE
@@ -321,6 +338,10 @@ class CodeEditorActivity : AppCompatActivity() {
                 binding.scrollRawEditor.visibility = View.VISIBLE
             } else {
                 binding.scrollVisualEditor.visibility = View.VISIBLE
+                val restoreEt = activeMdEdit ?: findFirstMultiEditInVisual()
+                if (restoreEt != null && (itemType.isNotEmpty() || isDocComponent)) {
+                    setActiveMdEdit(restoreEt)
+                }
             }
             binding.btnEditorPreview.text = "预览"
             updateMetaBar()
@@ -546,7 +567,7 @@ class CodeEditorActivity : AppCompatActivity() {
             }
         } catch (_: Throwable) {
             box.removeAllViews()
-            buildPlainVisual(box, "内容")
+            if (root != null) buildPlainRawNotice(box) else buildPlainVisual(box, "内容")
         }
     }
 
@@ -1153,12 +1174,15 @@ class CodeEditorActivity : AppCompatActivity() {
                             if (hasFocus) setActiveMdEdit(null)
                         }
                     } else {
+                        val isSinglePageEditor = itemType.isNotEmpty() || isDocComponent
                         isSingleLine = false
                         minLines = fld.minLines
-                        maxLines = if (itemType.isNotEmpty() || isDocComponent) 42 else 24
+                        if (!isSinglePageEditor) {
+                            maxLines = 24
+                            isVerticalScrollBarEnabled = true
+                        }
                         gravity = Gravity.TOP or Gravity.START
                         setLineSpacing(dp(3).toFloat(), 1.08f)
-                        isVerticalScrollBarEnabled = true
                         setOnFocusChangeListener { _, hasFocus ->
                             if (hasFocus) {
                                 lastFocusedMultiEdit = this
@@ -1168,7 +1192,7 @@ class CodeEditorActivity : AppCompatActivity() {
                         setOnTouchListener { v, event ->
                             lastFocusedMultiEdit = this
                             if (isMdField) setActiveMdEdit(this)
-                            if (v.canScrollVertically(1) || v.canScrollVertically(-1)) {
+                            if (!isSinglePageEditor && (v.canScrollVertically(1) || v.canScrollVertically(-1))) {
                                 v.parent?.requestDisallowInterceptTouchEvent(true)
                                 if ((event.action and android.view.MotionEvent.ACTION_MASK) == android.view.MotionEvent.ACTION_UP) {
                                     v.parent?.requestDisallowInterceptTouchEvent(false)
@@ -1260,7 +1284,9 @@ class CodeEditorActivity : AppCompatActivity() {
             btnInBottom.visibility = if (hasMulti) View.VISIBLE else View.GONE
             if (hasMulti && (itemType.isNotEmpty() || isDocComponent)) {
                 lastFocusedMultiEdit = primaryMultiEdit()
-                primaryMdEdit()?.let { activeMdEdit = it }
+                primaryMdEdit()?.let { mdEt ->
+                    mdEt.post { setActiveMdEdit(mdEt) }
+                }
             }
         }
         header.setOnClickListener { setExpanded(body.visibility != View.VISIBLE) }

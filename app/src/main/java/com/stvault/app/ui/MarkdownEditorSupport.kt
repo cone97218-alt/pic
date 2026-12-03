@@ -530,24 +530,32 @@ object MarkdownEditorSupport {
 
     // ==================== SYNTAX HIGHLIGHTING ====================
 
-    private val RE_HEADING_PREFIX = Pattern.compile("^(#{1,6})\\s+")
-    private val RE_TASK_PREFIX = Pattern.compile("^(\\s*)-\\s+\\[([ xX])]\\s+(.*)$")
-    private val RE_BULLET_PREFIX = Pattern.compile("^(\\s*)([-*+])\\s+(.*)$")
-    private val RE_NUM_PREFIX = Pattern.compile("^(\\s*)(\\d+)\\.\\s+(.*)$")
-    private val RE_QUOTE_PREFIX = Pattern.compile("^(\\s*)>\\s?(.*)$")
+    private fun safePattern(regex: String, flags: Int = 0): Pattern {
+        return try {
+            Pattern.compile(regex, flags)
+        } catch (_: Throwable) {
+            Pattern.compile("a^") // never matches, never crashes class init
+        }
+    }
 
-    private val RE_HEADING_LINE = Pattern.compile("(?m)^(#{1,6})(\\s+.*)$")
-    private val RE_FENCED_CODE = Pattern.compile("(?ms)^```[^\\n]*\\n.*?^```\\s*$")
-    private val RE_INLINE_CODE = Pattern.compile("`([^`\\n]+)`")
-    private val RE_BOLD = Pattern.compile("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1")
-    private val RE_ITALIC = Pattern.compile("(?<!\\*)\\*(?!\\*|\\s)([^\\*\\n]+?)(?<!\\s)\\*(?!\\*)")
-    private val RE_STRIKE = Pattern.compile("(~~)(?=\\S)(.+?)(?<=\\S)\\1")
-    private val RE_QUOTE_LINE = Pattern.compile("(?m)^(\\s*>\\s?)(.*)$")
-    private val RE_LIST_LINE = Pattern.compile("(?m)^(\\s*(?:[-*+]\\s+(?:\\[[ xX]]\\s+)?|\\d+\\.\\s+))")
-    private val RE_HR_LINE = Pattern.compile("(?m)^\\s*(?:---+|\\*\\*\\*+|___+)\\s*$")
-    private val RE_LINK = Pattern.compile("\\[([^\\]\\n]+)]\\(([^)\\n]+)\\)")
-    private val RE_MACRO = Pattern.compile("\\{\\{[^}\\n]+}}")
-    private val RE_XML_TAG = Pattern.compile("</?[a-zA-Z_][a-zA-Z0-9_:-]*(?:\\s+[^<>\\n]*)?/?>")
+    private val RE_HEADING_PREFIX = safePattern("^(#{1,6})\\s+")
+    private val RE_TASK_PREFIX = safePattern("^(\\s*)-\\s+\\[([ xX])\\]\\s+(.*)$")
+    private val RE_BULLET_PREFIX = safePattern("^(\\s*)([-*+])\\s+(.*)$")
+    private val RE_NUM_PREFIX = safePattern("^(\\s*)(\\d+)\\.\\s+(.*)$")
+    private val RE_QUOTE_PREFIX = safePattern("^(\\s*)>\\s?(.*)$")
+
+    private val RE_HEADING_LINE = safePattern("^(#{1,6})(\\s+.*)$", Pattern.MULTILINE)
+    private val RE_FENCED_CODE = safePattern("^```[^\\n]*\\n.*?^```\\s*$", Pattern.MULTILINE or Pattern.DOTALL)
+    private val RE_INLINE_CODE = safePattern("`([^`\\n]+)`")
+    private val RE_BOLD = safePattern("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1")
+    private val RE_ITALIC = safePattern("(?<!\\*)\\*(?!\\*|\\s)([^\\*\\n]+?)(?<!\\s)\\*(?!\\*)")
+    private val RE_STRIKE = safePattern("(~~)(?=\\S)(.+?)(?<=\\S)\\1")
+    private val RE_QUOTE_LINE = safePattern("^(\\s*>\\s?)(.*)$", Pattern.MULTILINE)
+    private val RE_LIST_LINE = safePattern("^(\\s*(?:[-*+]\\s+(?:\\[[ xX]\\]\\s+)?|\\d+\\.\\s+))", Pattern.MULTILINE)
+    private val RE_HR_LINE = safePattern("^\\s*(?:---+|\\*\\*\\*+|___+)\\s*$", Pattern.MULTILINE)
+    private val RE_LINK = safePattern("\\[([^\\]\\n]+)\\]\\(([^)\\n]+)\\)")
+    private val RE_MACRO = safePattern("\\{\\{[^\\}\\n]+\\}\\}")
+    private val RE_XML_TAG = safePattern("</?[a-zA-Z_][a-zA-Z0-9_:-]*(?:\\s+[^<>\\n]*)?/?>")
 
     private fun applySyntaxHighlight(ctx: Context, s: Editable) {
         // Remove only our own MdSpan instances (keeps IME composing spans intact)
