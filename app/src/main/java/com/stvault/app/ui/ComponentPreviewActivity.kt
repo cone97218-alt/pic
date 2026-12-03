@@ -312,7 +312,12 @@ class ComponentPreviewActivity : AppCompatActivity() {
             ): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return null
 
-                // 0. Bound theme background image for themed greeting preview
+                // 0. Preview avatars (shared with ThemePreviewActivity settings)
+                StPreviewDomBuilder.servePreviewAvatar(this@ComponentPreviewActivity, LOCAL_ORIGIN, url)?.let {
+                    return it
+                }
+
+                // 0b. Bound theme background image for themed greeting/helper preview
                 if (url.startsWith("${LOCAL_ORIGIN}__preview__/bound_bg") && activeGreetingThemeId.isNotEmpty()) {
                     val bgRepo = BackgroundRepository.getInstance(this@ComponentPreviewActivity)
                     val bgRec = bgRepo.getBoundBackground(activeGreetingThemeId)
@@ -567,8 +572,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
             BackgroundRepository.getInstance(this).getBoundBackground(effectiveThemeId) != null
 
         val bg = if (previewDark) "#18191D" else "#F4F3EF"
-        val surface = if (previewDark) "#22242B" else "#FFFFFF"
-        val surface2 = if (previewDark) "#2C2F38" else "#ECEBE6"
+        val surface = if (previewDark) "rgba(34, 36, 43, 0.92)" else "rgba(255, 255, 255, 0.94)"
         val border = if (previewDark) "rgba(255,255,255,0.12)" else "rgba(24,24,27,0.12)"
         val textPrimary = if (previewDark) "#F4F4F5" else "#18181B"
         val textMuted = if (previewDark) "#A1A1AA" else "#71717A"
@@ -578,18 +582,31 @@ class ComponentPreviewActivity : AppCompatActivity() {
         val scriptJson = JSONObject.quote(scriptCode)
         val safeTitle = JSONObject.quote(titleText)
 
-        val headThemeLinks = if (themeBundle != null) {
-            """
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/backgrounds.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/toggle-dependent.css" />
-              ${themeBundle.asyncLinks}
-            """.trimIndent()
-        } else ""
-
         val stamp = System.currentTimeMillis()
+        val profile = StPreviewDomBuilder.loadPreviewProfile(this, stamp)
+        val aiNameJson = JSONObject.quote(profile.aiNameRaw)
+        val userNameJson = JSONObject.quote(profile.userNameRaw)
+
+        val asyncLinks = themeBundle?.asyncLinks.orEmpty()
         val boundBgCss = if (hasBoundBg) {
             """#bg1 { background-image: url("__preview__/bound_bg?t=$stamp") !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }"""
+        } else if (themeBundle == null) {
+            """#bg1 { background-color: $bg !important; background-image: none !important; }"""
         } else ""
+
+        val sandboxLogCss = """
+            #helper-mount { margin-top: 8px; }
+            details#sandbox-log-wrap {
+              margin: 10px 8px; background: rgba(24,24,27,0.72); border: 1px solid rgba(255,255,255,0.14);
+              border-radius: 10px; padding: 7px 10px; font-size: 11.5px; color: #E4E4E7;
+              backdrop-filter: blur(8px);
+            }
+            details#sandbox-log-wrap summary { cursor: pointer; user-select: none; font-weight: 600; }
+            #sandbox-console {
+              margin-top: 6px; font-family: monospace; font-size: 11px;
+              white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow-y: auto;
+            }
+        """.trimIndent()
 
         val themeOrFallbackCss = if (themeBundle != null) {
             """
@@ -597,30 +614,16 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 :root {
                   ${themeBundle.rootVars}
                 }
-                html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
-                #top-bar { z-index: 50; }
-                #sheld { top: 44px !important; height: calc(100vh - 44px) !important; max-height: calc(100vh - 44px) !important; }
-                #chat { flex: 1 1 auto !important; overflow-y: auto !important; padding-bottom: 24px !important; }
-                #helper-mount { margin-top: 8px; }
-                details#sandbox-log-wrap {
-                  margin: 10px 8px; background: rgba(24,24,27,0.72); border: 1px solid rgba(255,255,255,0.14);
-                  border-radius: 10px; padding: 7px 10px; font-size: 11.5px; color: #E4E4E7;
-                  backdrop-filter: blur(8px);
-                }
-                details#sandbox-log-wrap summary { cursor: pointer; user-select: none; font-weight: 600; }
-                #sandbox-console {
-                  margin-top: 6px; font-family: monospace; font-size: 11px;
-                  white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow-y: auto;
-                }
+                ${StPreviewDomBuilder.BASE_ST_OVERRIDES_CSS}
+                $sandboxLogCss
               </style>
               <style id="custom-css">
                 ${themeBundle.customCss}
               </style>
-              <style>$boundBgCss</style>
             """.trimIndent()
         } else {
             """
-              <style>
+              <style id="st-theme-vars">
                 :root {
                   --SmartThemeBodyColor: $textPrimary;
                   --SmartThemeEmColor: $textMuted;
@@ -632,160 +635,46 @@ class ComponentPreviewActivity : AppCompatActivity() {
                   --SmartThemeBotMesBlurTintColor: $surface;
                   --SmartThemeBorderColor: $border;
                   --SmartThemeShadowColor: rgba(0,0,0,0.22);
-                  --mainFontSize: 14px;
+                  --SmartThemeFastUIBGColor: $bg;
                 }
-                html, body {
-                  margin: 0 !important; padding: 0 !important;
-                  width: 100% !important; min-height: 100vh !important;
-                  background: $bg !important; color: $textPrimary !important;
-                  overflow-x: hidden !important; overflow-y: auto !important;
-                }
-                #bg1 { display: none !important; }
-                #top-bar {
-                  position: sticky !important; top: 0 !important; z-index: 50 !important;
-                  width: 100% !important; background: $surface !important;
-                  border-bottom: 1px solid $border !important;
-                  padding: 6px 10px !important; height: auto !important;
-                }
-                #top-settings-holder {
-                  display: flex !important; align-items: center !important;
-                  gap: 10px !important; flex-wrap: wrap !important; width: 100% !important;
-                }
-                #sheld {
-                  position: relative !important; top: 0 !important; left: 0 !important;
-                  transform: none !important; width: 100% !important; max-width: 760px !important;
-                  height: auto !important; min-height: calc(100vh - 44px) !important;
-                  margin: 0 auto !important; padding: 10px 12px 120px !important;
-                  background: transparent !important; border: none !important;
-                }
-                #chat {
-                  position: relative !important; height: auto !important; max-height: none !important;
-                  overflow: visible !important; display: flex !important;
-                  flex-direction: column !important; gap: 8px !important;
-                  background: transparent !important; border: none !important; padding: 0 !important;
-                }
-                .mes {
-                  background: $surface !important; border: 1px solid $border !important;
-                  border-radius: 12px !important; padding: 10px 12px !important;
-                  color: $textPrimary !important;
-                }
-                .mes .name_text { color: $textPrimary !important; font-weight: 700 !important; }
-                .mes .timestamp { color: $textMuted !important; }
-                .mes .mes_text { color: $textPrimary !important; }
-                #helper-mount { margin-top: 10px; }
-                #form_sheld {
-                  position: fixed !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
-                  z-index: 40 !important; width: 100% !important;
-                  background: $surface !important; border-top: 1px solid $border !important;
-                  padding: 8px 10px !important;
-                }
-                #qr--bar { display: flex !important; gap: 6px !important; flex-wrap: wrap !important; margin-bottom: 6px !important; }
-                #qr--bar .qr--buttons { display: flex !important; gap: 6px !important; flex-wrap: wrap !important; }
-                .qr--button {
-                  padding: 4px 10px !important; border-radius: 7px !important; font-size: 12px !important;
-                  background: $surface2 !important; color: $textPrimary !important; border: 1px solid $border !important;
-                }
-                #send_form {
-                  display: flex !important; align-items: center !important;
-                  background: transparent !important; border: none !important; padding: 0 !important;
-                }
-                #nonQRFormItems { display: flex !important; align-items: center !important; gap: 8px !important; width: 100% !important; }
-                #send_textarea {
-                  flex: 1 !important; height: 34px !important; min-height: 34px !important;
-                  border-radius: 8px !important; border: 1px solid $border !important;
-                  background: $surface2 !important; color: $textPrimary !important;
-                  padding: 6px 10px !important; font-size: 13px !important; resize: none !important;
-                }
-                #send_but, #options_button {
-                  width: 32px !important; height: 32px !important; border-radius: 8px !important;
-                  background: $surface2 !important; color: $textPrimary !important;
-                  display: inline-flex !important; align-items: center !important; justify-content: center !important;
-                  cursor: pointer !important;
-                }
-                details#sandbox-log-wrap {
-                  margin-top: 12px; background: $surface; border: 1px solid $border;
-                  border-radius: 10px; padding: 7px 10px; font-size: 11.5px; color: $textMuted;
-                }
-                details#sandbox-log-wrap summary { cursor: pointer; user-select: none; font-weight: 600; }
-                #sandbox-console {
-                  margin-top: 6px; font-family: monospace; font-size: 11px;
-                  white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow-y: auto;
-                }
+                ${StPreviewDomBuilder.BASE_ST_OVERRIDES_CSS}
+                $sandboxLogCss
               </style>
             """.trimIndent()
         }
         val bodyClassAttr = themeBundle?.bodyClassAttr ?: ""
+        val extraAfterChatHtml = """
+          <div id="helper-mount"></div>
+          <details id="sandbox-log-wrap">
+            <summary id="sandbox-log-summary">沙盒摘要</summary>
+            <div id="sandbox-console"></div>
+          </details>
+        """.trimIndent()
+        val bodyHtml = StPreviewDomBuilder.buildBodyHtml(
+            profile = profile,
+            boundBgCss = boundBgCss,
+            extraAfterChatHtml = extraAfterChatHtml
+        )
 
         return """
             <!DOCTYPE html>
             <html lang="zh-CN">
             <head>
               <meta charset="UTF-8">
-              <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/fontawesome.min.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/solid.min.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/brands.min.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}style.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/st-tailwind.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/mobile-styles.css" />
-              $headThemeLinks
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+              <link rel="stylesheet" href="css/fontawesome.min.css" />
+              <link rel="stylesheet" href="css/solid.min.css" />
+              <link rel="stylesheet" href="css/brands.min.css" />
+              <link rel="stylesheet" href="style.css" />
+              <link rel="stylesheet" href="css/st-tailwind.css" />
+              <link rel="stylesheet" href="css/backgrounds.css" />
+              <link rel="stylesheet" href="css/toggle-dependent.css" />
+              <link rel="stylesheet" href="css/mobile-styles.css" />
+              $asyncLinks
               $themeOrFallbackCss
             </head>
             <body class="$bodyClassAttr">
-              <div id="bg1"></div>
-              <div id="bg_custom"></div>
-              <div id="top-bar">
-                <div id="top-settings-holder">
-                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-sliders fa-fw closedIcon"></div></div></div>
-                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-plug fa-fw closedIcon"></div></div></div>
-                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-cubes fa-fw closedIcon"></div></div></div>
-                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-book-atlas fa-fw closedIcon"></div></div></div>
-                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-address-card fa-fw closedIcon"></div></div></div>
-                </div>
-              </div>
-              <div id="sheld">
-                <div id="chat">
-                  <div class="mes" mesid="0" ch_name="旅人" is_user="true" is_system="false">
-                    <div class="mes_block">
-                      <div class="ch_name flex-container justifySpaceBetween">
-                        <span class="name_text">旅人</span><small class="timestamp">15:30</small>
-                      </div>
-                      <div class="mes_text"><p>你好，先测试一下当前脚本在模拟酒馆里的运行效果。</p></div>
-                    </div>
-                  </div>
-                  <div class="mes last_mes" mesid="1" ch_name="酒馆角色" is_user="false" is_system="false">
-                    <div class="mes_block">
-                      <div class="ch_name flex-container justifySpaceBetween">
-                        <span class="name_text">酒馆角色</span><small class="timestamp">15:31</small>
-                      </div>
-                      <div class="mes_text">
-                        <thinking>模拟思维链段落，用于测试预设/渲染脚本效果。</thinking>
-                        <p>已进入模拟酒馆环境，顶栏、聊天区、输入栏与预设上下文均已就绪。</p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div id="helper-mount"></div>
-                <details id="sandbox-log-wrap">
-                  <summary id="sandbox-log-summary">沙盒摘要</summary>
-                  <div id="sandbox-console"></div>
-                </details>
-              </div>
-              <div id="form_sheld">
-                <div id="qr--bar" class="flex-container">
-                  <div class="qr--buttons">
-                    <div class="qr--button menu_button">继续</div>
-                    <div class="qr--button menu_button">重生成</div>
-                  </div>
-                </div>
-                <div id="send_form">
-                  <div id="nonQRFormItems">
-                    <div id="leftSendForm"><div id="options_button" class="fa-solid fa-bars interactable"></div></div>
-                    <textarea id="send_textarea" name="text" class="mdHotkeys" placeholder="模拟酒馆输入栏..."></textarea>
-                    <div id="rightSendForm"><div id="send_but" class="fa-solid fa-paper-plane interactable"></div></div>
-                  </div>
-                </div>
-              </div>
+              $bodyHtml
               <script>
               (function(){
                 var logs = [];
@@ -798,9 +687,12 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 var vars = {};
                 var globalVars = {};
                 var activePreset = $presetJson;
+                var previewAiName = $aiNameJson;
+                var previewUserName = $userNameJson;
                 var mockMessages = [
-                  { message_id: 0, name: '旅人', is_user: true, message: '你好，先测试一下当前脚本在模拟酒馆里的运行效果。' },
-                  { message_id: 1, name: '酒馆角色', is_user: false, message: '<thinking>模拟思维链段落</thinking>\n已进入模拟酒馆环境，顶栏、聊天区、输入栏与预设上下文均已就绪。' }
+                  { message_id: 0, name: previewAiName, is_user: false, message: '窗外的雨声渐渐小了下来，壁炉里的木柴发出轻微的噼啪声。' },
+                  { message_id: 1, name: previewUserName, is_user: true, message: '合上手中的笔记本，抬头打量着四周的装潢。' },
+                  { message_id: 2, name: previewAiName, is_user: false, message: '加粗文本、下划线与斜体动作。' }
                 ];
                 function updateLogView(){
                   var el = document.getElementById('sandbox-console');
@@ -925,7 +817,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
                   setChatMessage: function(){},
                   createChatMessages: function(){ return Promise.resolve(); },
                   deleteChatMessages: function(){ return Promise.resolve(); },
-                  substitudeMacros: function(s){ return String(s || '').replace(/\{\{user\}\}/gi, '旅人').replace(/\{\{char\}\}/gi, '酒馆角色'); },
+                  substitudeMacros: function(s){ return String(s || '').replace(/\{\{user\}\}/gi, previewUserName).replace(/\{\{char\}\}/gi, previewAiName); },
                   formatAsTavernRegexedString: function(s){ return String(s || ''); },
                   getWorldbookNames: function(){ return []; },
                   getCharWorldbookNames: function(){ return { primary: null, additional: [] }; },
@@ -1039,10 +931,10 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 window.SillyTavern = {
                   getContext: function(){
                     return {
-                      name1: '旅人',
-                      name2: '酒馆角色',
+                      name1: previewUserName,
+                      name2: previewAiName,
                       chat: mockMessages,
-                      characters: [{ name: '酒馆角色' }],
+                      characters: [{ name: previewAiName }],
                       eventSource: { on: window.eventOn, once: window.eventOnce, emit: window.eventEmit },
                       event_types: window.tavern_events,
                       chatCompletionSettings: getPresetObj(),

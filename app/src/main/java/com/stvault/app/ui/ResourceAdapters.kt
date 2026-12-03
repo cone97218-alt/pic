@@ -269,7 +269,11 @@ class ComponentsAdapter(
             "全局独立"
         }
         val catSuffix = if (c.categories.isNotEmpty()) " · #${c.categories.joinToString(" #")}" else ""
-        b.tvResMeta.text = "$linkText · ${c.summary}$catSuffix"
+        b.tvResMeta.text = if (c.type == "helper") {
+            "$linkText$catSuffix"
+        } else {
+            "$linkText · ${c.summary}$catSuffix"
+        }
         b.root.setOnClickListener { if (selectionMode) onToggleSelect(c.id) else onClick(c) }
         b.root.setOnLongClickListener {
             if (selectionMode) onToggleSelect(c.id) else onLongClick(c)
