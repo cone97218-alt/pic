@@ -552,7 +552,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
         val textPrimary = if (previewDark) "#F4F4F5" else "#18181B"
         val textMuted = if (previewDark) "#A1A1AA" else "#71717A"
         val presetJson = buildHelperPresetContextJson()
-        val safeScript = scriptCode.replace("</script", "<\\/script", ignoreCase = true)
+        val scriptJson = JSONObject.quote(scriptCode)
 
         return """
             <!DOCTYPE html>
@@ -560,6 +560,9 @@ class ComponentPreviewActivity : AppCompatActivity() {
             <head>
               <meta charset="UTF-8">
               <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/fontawesome.min.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/solid.min.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/brands.min.css" />
               <style>
                 * { box-sizing: border-box; }
                 html, body {
@@ -684,11 +687,14 @@ class ComponentPreviewActivity : AppCompatActivity() {
               <script>
               (function(){
                 var logs = [];
+                var errorCount = 0;
                 var registeredEvents = [];
                 var registeredCommands = [];
+                var scriptButtons = [];
                 var listeners = {};
                 var readyCbs = [];
                 var vars = {};
+                var globalVars = {};
                 var activePreset = $presetJson;
                 var mockMessages = [
                   { message_id: 0, name: '旅人', is_user: true, message: '你好，先测试一下当前脚本在模拟酒馆里的运行效果。' },
@@ -701,16 +707,60 @@ class ComponentPreviewActivity : AppCompatActivity() {
                   if (sum) {
                     var tags = [];
                     if (activePreset && activePreset.name) tags.push('预设: ' + activePreset.name);
+                    if (scriptButtons.length) tags.push('按钮 ' + scriptButtons.length);
                     if (registeredEvents.length) tags.push('监听 ' + registeredEvents.length);
                     if (registeredCommands.length) tags.push('命令 ' + registeredCommands.length);
+                    if (errorCount > 0) tags.push('异常 ' + errorCount);
                     tags.push('日志 ' + logs.length);
                     sum.textContent = '沙盒摘要 · ' + tags.join(' · ');
+                    if (errorCount > 0) {
+                      sum.style.color = '#E06C75';
+                      var wrapEl = document.getElementById('sandbox-log-wrap');
+                      if (wrapEl) wrapEl.open = true;
+                    }
                   }
                 }
                 window.__sandboxLog = function(m){
                   logs.push(String(m || ''));
                   updateLogView();
                 };
+                window.__sandboxErr = function(m){
+                  errorCount++;
+                  logs.push('[错误] ' + String(m || ''));
+                  updateLogView();
+                };
+                window.addEventListener('error', function(e){
+                  window.__sandboxErr((e && e.message) ? e.message : String(e));
+                });
+                window.addEventListener('unhandledrejection', function(e){
+                  var r = e && e.reason;
+                  window.__sandboxErr('Promise: ' + (r && r.message ? r.message : String(r)));
+                });
+                var origLog = console.log, origWarn = console.warn, origErr = console.error;
+                console.log = function(){ try { window.__sandboxLog(Array.prototype.slice.call(arguments).join(' ')); } catch(e){} if (origLog) origLog.apply(console, arguments); };
+                console.warn = function(){ try { window.__sandboxLog('[warn] ' + Array.prototype.slice.call(arguments).join(' ')); } catch(e){} if (origWarn) origWarn.apply(console, arguments); };
+                console.error = function(){ try { window.__sandboxErr(Array.prototype.slice.call(arguments).join(' ')); } catch(e){} if (origErr) origErr.apply(console, arguments); };
+                function renderScriptButtons(){
+                  var holder = document.querySelector('#qr--bar .qr--buttons');
+                  if (!holder) return;
+                  var old = holder.querySelectorAll('.__stvault_script_btn');
+                  for (var i = 0; i < old.length; i++) old[i].remove();
+                  scriptButtons.forEach(function(b){
+                    if (b && b.visible === false) return;
+                    var name = typeof b === 'string' ? b : (b.name || b.label || '按钮');
+                    var div = document.createElement('div');
+                    div.className = 'qr--button menu_button __stvault_script_btn';
+                    div.textContent = name;
+                    div.style.cursor = 'pointer';
+                    div.addEventListener('click', function(){
+                      window.__sandboxLog('[点击按钮] ' + name);
+                      window.eventEmit(name);
+                      window.eventEmit('script_button_clicked', name);
+                    });
+                    holder.appendChild(div);
+                  });
+                  updateLogView();
+                }
                 function showToast(msg){
                   window.__sandboxLog('[toast] ' + msg);
                   try {
@@ -764,8 +814,32 @@ class ComponentPreviewActivity : AppCompatActivity() {
                   getVariables: function(){ return Object.assign({}, vars); },
                   replaceVariables: function(next){ vars = Object.assign({}, next || {}); },
                   insertOrAssignVariables: function(patch){ Object.assign(vars, patch || {}); },
+                  deleteVariable: function(k){ delete vars[k]; },
+                  getGlobalVariables: function(){ return Object.assign({}, globalVars); },
+                  setGlobalVariables: function(next){ globalVars = Object.assign({}, next || {}); },
                   getChatMessages: function(){ return mockMessages.slice(); },
                   getLastMessageId: function(){ return mockMessages.length - 1; },
+                  getCurrentMessageId: function(){ return mockMessages.length - 1; },
+                  setChatMessage: function(){},
+                  createChatMessages: function(){ return Promise.resolve(); },
+                  deleteChatMessages: function(){ return Promise.resolve(); },
+                  substitudeMacros: function(s){ return String(s || '').replace(/\{\{user\}\}/gi, '旅人').replace(/\{\{char\}\}/gi, '酒馆角色'); },
+                  formatAsTavernRegexedString: function(s){ return String(s || ''); },
+                  getWorldbookNames: function(){ return []; },
+                  getCharWorldbookNames: function(){ return { primary: null, additional: [] }; },
+                  getWorldbook: function(){ return Promise.resolve([]); },
+                  getScriptButtons: function(){ return scriptButtons.slice(); },
+                  replaceScriptButtons: function(btns){ scriptButtons = Array.isArray(btns) ? btns.slice() : []; renderScriptButtons(); },
+                  appendInexistentScriptButtons: function(btns){
+                    if (!Array.isArray(btns)) return;
+                    btns.forEach(function(b){
+                      var n = typeof b === 'string' ? b : (b && b.name);
+                      if (n && !scriptButtons.some(function(x){ return (typeof x === 'string' ? x : x.name) === n; })) {
+                        scriptButtons.push(b);
+                      }
+                    });
+                    renderScriptButtons();
+                  },
                   getPresetNames: function(){ return [getPresetObj().name]; },
                   getPreset: function(){ return JSON.parse(JSON.stringify(getPresetObj())); },
                   getPresetPrompts: function(){ return JSON.parse(JSON.stringify(getPresetObj().prompts || [])); },
@@ -793,7 +867,31 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 window.getPreset = window.TavernHelper.getPreset;
                 window.getPresetNames = window.TavernHelper.getPresetNames;
                 window.getVariables = window.TavernHelper.getVariables;
+                window.replaceVariables = window.TavernHelper.replaceVariables;
+                window.insertOrAssignVariables = window.TavernHelper.insertOrAssignVariables;
+                window.getGlobalVariables = window.TavernHelper.getGlobalVariables;
                 window.getChatMessages = window.TavernHelper.getChatMessages;
+                window.getLastMessageId = window.TavernHelper.getLastMessageId;
+                window.getCurrentMessageId = window.TavernHelper.getCurrentMessageId;
+                window.getScriptButtons = window.TavernHelper.getScriptButtons;
+                window.replaceScriptButtons = window.TavernHelper.replaceScriptButtons;
+                window.appendInexistentScriptButtons = window.TavernHelper.appendInexistentScriptButtons;
+                window.substitudeMacros = window.TavernHelper.substitudeMacros;
+                window.getWorldbookNames = window.TavernHelper.getWorldbookNames;
+                window.getCharWorldbookNames = window.TavernHelper.getCharWorldbookNames;
+                window.getWorldbook = window.TavernHelper.getWorldbook;
+                window._ = window._ || {
+                  debounce: function(fn, ms){ var t; return function(){ var a=arguments, c=this; clearTimeout(t); t=setTimeout(function(){ fn.apply(c,a); }, ms||100); }; },
+                  throttle: function(fn, ms){ var last=0; return function(){ var now=Date.now(); if(now-last>=(ms||100)){ last=now; return fn.apply(this,arguments); } }; },
+                  cloneDeep: function(o){ try { return JSON.parse(JSON.stringify(o)); } catch(e){ return o; } },
+                  isEqual: function(a,b){ try { return JSON.stringify(a)===JSON.stringify(b); } catch(e){ return a===b; } },
+                  isEmpty: function(x){ if(!x) return true; if(Array.isArray(x)||typeof x==='string') return x.length===0; return Object.keys(x).length===0; },
+                  get: function(o,p,d){ if(!o) return d; var ks=Array.isArray(p)?p:String(p).split('.'); var cur=o; for(var i=0;i<ks.length;i++){ if(cur==null) return d; cur=cur[ks[i]]; } return cur===undefined?d:cur; },
+                  set: function(o,p,v){ if(!o) return o; var ks=Array.isArray(p)?p:String(p).split('.'); var cur=o; for(var i=0;i<ks.length-1;i++){ if(cur[ks[i]]==null) cur[ks[i]]={}; cur=cur[ks[i]]; } cur[ks[ks.length-1]]=v; return o; },
+                  merge: function(t){ for(var i=1;i<arguments.length;i++){ Object.assign(t, arguments[i]||{}); } return t; },
+                  uniq: function(a){ return Array.isArray(a)?Array.from(new Set(a)):[]; },
+                  escape: function(s){ return String(s||'').replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+                };
                 window.SillyTavern = {
                   getContext: function(){
                     return {
@@ -902,7 +1000,41 @@ class ComponentPreviewActivity : AppCompatActivity() {
                     hasClass: function(c){ return list[0] && list[0].classList ? list[0].classList.contains(c) : false; },
                     show: function(){ list.forEach(function(el){ el.style.display = ''; }); return api; },
                     hide: function(){ list.forEach(function(el){ el.style.display = 'none'; }); return api; },
+                    toggle: function(flag){ list.forEach(function(el){ var sh = flag === undefined ? (el.style.display === 'none') : !!flag; el.style.display = sh ? '' : 'none'; }); return api; },
+                    fadeIn: function(){ return api.show(); },
+                    fadeOut: function(){ return api.hide(); },
+                    slideDown: function(){ return api.show(); },
+                    slideUp: function(){ return api.hide(); },
+                    eq: function(i){ return wrap(list[i] ? [list[i]] : []); },
+                    first: function(){ return wrap(list[0] ? [list[0]] : []); },
+                    last: function(){ return wrap(list.length ? [list[list.length - 1]] : []); },
+                    filter: function(s){ return wrap(list.filter(function(el){ return typeof s === 'function' ? s.call(el) : (el.matches && el.matches(s)); })); },
+                    not: function(s){ return wrap(list.filter(function(el){ return !(typeof s === 'function' ? s.call(el) : (el.matches && el.matches(s))); })); },
+                    is: function(s){ return list.some(function(el){ return typeof s === 'function' ? s.call(el) : (el.matches && el.matches(s)); }); },
+                    data: function(k, v){
+                      if (v === undefined) return list[0] && list[0].dataset ? list[0].dataset[k] : undefined;
+                      list.forEach(function(el){ if (el.dataset) el.dataset[k] = v; }); return api;
+                    },
+                    trigger: function(ev){ list.forEach(function(el){ try { el.dispatchEvent(new Event(ev, { bubbles: true })); } catch(e){} }); return api; },
+                    width: function(){ return list[0] ? list[0].offsetWidth : 0; },
+                    height: function(){ return list[0] ? list[0].offsetHeight : 0; },
+                    offset: function(){ var r = list[0] ? list[0].getBoundingClientRect() : { top:0, left:0 }; return { top: r.top + window.scrollY, left: r.left + window.scrollX }; },
+                    scrollTop: function(v){ if (v === undefined) return list[0] ? list[0].scrollTop : 0; list.forEach(function(el){ el.scrollTop = v; }); return api; },
+                    next: function(){ return wrap(list.map(function(el){ return el.nextElementSibling; }).filter(Boolean)); },
+                    prev: function(){ return wrap(list.map(function(el){ return el.previousElementSibling; }).filter(Boolean)); },
+                    siblings: function(){
+                      var res = [];
+                      list.forEach(function(el){ if (el.parentElement) Array.prototype.forEach.call(el.parentElement.children, function(ch){ if (ch !== el && res.indexOf(ch) < 0) res.push(ch); }); });
+                      return wrap(res);
+                    },
+                    clone: function(){ return wrap(list.map(function(el){ return el.cloneNode(true); })); },
+                    replaceWith: function(c){ list.forEach(function(el){ if (typeof c === 'string') el.outerHTML = c; else if (el.parentNode) { var ns = toNodes(c); ns.forEach(function(n){ el.parentNode.insertBefore(n, el); }); el.remove(); } }); return api; },
+                    insertAfter: function(t){ wrap(toNodes(t)).after(list); return api; },
+                    insertBefore: function(t){ wrap(toNodes(t)).before(list); return api; },
+                    focus: function(){ if (list[0] && list[0].focus) list[0].focus(); return api; },
+                    blur: function(){ if (list[0] && list[0].blur) list[0].blur(); return api; },
                     remove: function(){ list.forEach(function(el){ if (el.parentNode) el.parentNode.removeChild(el); }); return api; },
+                    detach: function(){ return api.remove(); },
                     empty: function(){ list.forEach(function(el){ el.innerHTML = ''; }); return api; },
                     on: function(ev, selOrFn, fn){
                       var cb = typeof selOrFn === 'function' ? selOrFn : fn;
@@ -929,10 +1061,15 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 }
                 window.jQuery = window.$ = function(x){ return wrap(toNodes(x)); };
                 window.jQuery.fn = {};
+                window.jQuery.extend = function(){ var t = arguments[0] || {}; for (var i = 1; i < arguments.length; i++) Object.assign(t, arguments[i] || {}); return t; };
+                window.jQuery.each = function(col, fn){
+                  if (Array.isArray(col)) col.forEach(function(v, i){ fn.call(v, i, v); });
+                  else if (col) Object.keys(col).forEach(function(k){ fn.call(col[k], k, col[k]); });
+                };
                 window.__stvaultRunReady = function(){
                   while (readyCbs.length) {
                     var fn = readyCbs.shift();
-                    try { fn(window.jQuery); } catch(e) { window.__sandboxLog('[ready异常] ' + e); }
+                    try { fn(window.jQuery); } catch(e) { window.__sandboxErr('[ready] ' + (e && e.message ? e.message : e)); }
                   }
                   try { window.eventEmit('app_ready'); } catch(e){}
                   try { window.eventEmit('chat_id_changed'); } catch(e){}
@@ -941,15 +1078,24 @@ class ComponentPreviewActivity : AppCompatActivity() {
               })();
               </script>
               <script>
-              try {
-                (function(){
-                  $safeScript
-                })();
-                window.__sandboxLog('脚本加载完成');
-              } catch (err) {
-                window.__sandboxLog('运行异常: ' + (err && err.message ? err.message : err));
-              }
-              if (window.__stvaultRunReady) setTimeout(window.__stvaultRunReady, 30);
+              (async function(){
+                var rawCode = $scriptJson;
+                // Strip ESM import/export statements so modern Tavern Helper scripts run inside AsyncFunction
+                var runnable = String(rawCode || '')
+                  .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"]\s*;?/gm, '')
+                  .replace(/^\s*import\s+['"][^'"]+['"]\s*;?/gm, '')
+                  .replace(/^\s*export\s+default\s+/gm, '')
+                  .replace(/^\s*export\s+(?=(?:async\s+)?function|const|let|var|class)/gm, '');
+                try {
+                  var AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+                  var fn = new AsyncFunction(runnable);
+                  await fn();
+                  window.__sandboxLog('脚本加载完成');
+                } catch (err) {
+                  window.__sandboxErr((err && err.message) ? err.message : String(err));
+                }
+                if (window.__stvaultRunReady) setTimeout(window.__stvaultRunReady, 30);
+              })();
               </script>
             </body>
             </html>

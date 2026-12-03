@@ -763,12 +763,34 @@ class ThemePreviewActivity : AppCompatActivity() {
                 getVariables: function(){ return {}; },
                 replaceVariables: function(){},
                 getChatMessages: function(){ return []; },
+                getScriptButtons: function(){ return []; },
+                replaceScriptButtons: function(btns){
+                  var holder = document.querySelector('#qr--bar .qr--buttons');
+                  if (!holder || !Array.isArray(btns)) return;
+                  btns.forEach(function(b){
+                    if (b && b.visible === false) return;
+                    var n = typeof b === 'string' ? b : (b.name || '按钮');
+                    var d = document.createElement('div');
+                    d.className = 'qr--button menu_button';
+                    d.textContent = n;
+                    d.addEventListener('click', function(){ window.eventEmit(n); });
+                    holder.appendChild(d);
+                  });
+                },
+                appendInexistentScriptButtons: function(btns){ window.TavernHelper.replaceScriptButtons(btns); },
                 generate: function(){ return Promise.resolve(''); }
               };
               window.eventOn = window.eventOn || window.TavernHelper.eventOn;
               window.eventOnce = window.eventOnce || window.TavernHelper.eventOnce;
               window.eventEmit = window.eventEmit || window.TavernHelper.eventEmit;
               window.triggerSlash = window.triggerSlash || window.TavernHelper.triggerSlash;
+              window.appendInexistentScriptButtons = window.appendInexistentScriptButtons || window.TavernHelper.appendInexistentScriptButtons;
+              window.replaceScriptButtons = window.replaceScriptButtons || window.TavernHelper.replaceScriptButtons;
+              window._ = window._ || {
+                debounce: function(fn, ms){ var t; return function(){ var a=arguments, c=this; clearTimeout(t); t=setTimeout(function(){ fn.apply(c,a); }, ms||100); }; },
+                throttle: function(fn, ms){ var last=0; return function(){ var now=Date.now(); if(now-last>=(ms||100)){ last=now; return fn.apply(this,arguments); } }; },
+                cloneDeep: function(o){ try { return JSON.parse(JSON.stringify(o)); } catch(e){ return o; } }
+              };
               window.SillyTavern = window.SillyTavern || {
                 getContext: function(){
                   return {
@@ -917,16 +939,19 @@ class ThemePreviewActivity : AppCompatActivity() {
         )
         sb.append("\n</script>\n")
         for ((name, rawJs) in scripts) {
-            val safeJs = rawJs.replace("</script", "<\\/script", ignoreCase = true)
+            val quoted = JSONObject.quote(rawJs)
             sb.append("<script>\n")
-            sb.append("try {\n(function(){\n")
-            sb.append(safeJs)
-            sb.append("\n})();\n} catch(e) { console.warn('[STVault Helper: ")
-            sb.append(name.replace("'", "\\'"))
-            sb.append("]', e); }\n")
+            sb.append("(async function(){\n")
+            sb.append("  var raw = ").append(quoted).append(";\n")
+            sb.append("  var runnable = String(raw || '').replace(/^\\s*import\\s+[\\s\\S]*?from\\s+['\"][^'\"]+['\"]\\s*;?/gm, '').replace(/^\\s*import\\s+['\"][^'\"]+['\"]\\s*;?/gm, '').replace(/^\\s*export\\s+default\\s+/gm, '').replace(/^\\s*export\\s+(?=(?:async\\s+)?function|const|let|var|class)/gm, '');\n")
+            sb.append("  try {\n")
+            sb.append("    var AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;\n")
+            sb.append("    await (new AsyncFunction(runnable))();\n")
+            sb.append("  } catch(e) { console.warn('[STVault Helper: ").append(name.replace("'", "\\'")).append("]', e); }\n")
+            sb.append("})();\n")
             sb.append("</script>\n")
         }
-        sb.append("<script>if (window.__stvaultRunReady) setTimeout(window.__stvaultRunReady, 30);</script>\n")
+        sb.append("<script>if (window.__stvaultRunReady) setTimeout(window.__stvaultRunReady, 80);</script>\n")
         return sb.toString()
     }
 

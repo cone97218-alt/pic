@@ -3768,10 +3768,32 @@ class MainActivity : AppCompatActivity() {
                         val code = try {
                             if (trimmed.startsWith("{")) {
                                 val o = org.json.JSONObject(trimmed)
-                                o.optString("content", o.optString("script", rawContent))
+                                val fromScripts = o.optJSONArray("scripts")?.let { arr ->
+                                    val parts = mutableListOf<String>()
+                                    for (i in 0 until arr.length()) {
+                                        val item = arr.optJSONObject(i) ?: continue
+                                        if (item.has("enabled") && !item.optBoolean("enabled", true)) continue
+                                        val c = item.optString("content", item.optString("script", "")).trim()
+                                        if (c.isNotEmpty()) parts.add(c)
+                                    }
+                                    parts.joinToString("\n;\n")
+                                }.orEmpty()
+                                when {
+                                    fromScripts.isNotEmpty() -> fromScripts
+                                    o.has("content") -> o.optString("content", "")
+                                    o.has("script") -> o.optString("script", "")
+                                    else -> rawContent
+                                }
                             } else if (trimmed.startsWith("[")) {
-                                val o = org.json.JSONArray(trimmed).optJSONObject(0)
-                                o?.optString("content", o.optString("script", rawContent)) ?: rawContent
+                                val arr = org.json.JSONArray(trimmed)
+                                val parts = mutableListOf<String>()
+                                for (i in 0 until arr.length()) {
+                                    val item = arr.optJSONObject(i) ?: continue
+                                    if (item.has("enabled") && !item.optBoolean("enabled", true)) continue
+                                    val c = item.optString("content", item.optString("script", "")).trim()
+                                    if (c.isNotEmpty()) parts.add(c)
+                                }
+                                if (parts.isNotEmpty()) parts.joinToString("\n;\n") else rawContent
                             } else rawContent
                         } catch (_: Exception) {
                             rawContent
