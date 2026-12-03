@@ -388,11 +388,10 @@ class DiscordBrowserActivity : AppCompatActivity() {
         }
 
         attachDragAndTap(binding.btnQuickCmd) {
-            val active = getActiveQuickCommand()
-            if (active.isBlank()) {
-                showQuickCommandsSheet()
-            } else {
-                sendDiscordCommand(active)
+            when (val active = getActiveQuickCommand()) {
+                "" -> showQuickCommandsSheet()
+                "__HOARD_SELECTION__" -> triggerHoardTextSelection()
+                else -> sendDiscordCommand(active)
             }
         }
     }
@@ -551,18 +550,28 @@ class DiscordBrowserActivity : AppCompatActivity() {
                 }
                 val msgArr = root.optJSONArray("messages") ?: JSONArray()
                 val msgs = mutableListOf<PageMessage>()
+                val seenTextIdx = HashMap<String, Int>()
                 for (i in 0 until msgArr.length()) {
                     val m = msgArr.optJSONObject(i) ?: continue
                     val mText = m.optString("text", "").trim()
                     if (mText.length >= 20) {
-                        msgs.add(
-                            PageMessage(
-                                id = m.optString("id", "msg_$i").ifBlank { "msg_$i" },
-                                author = m.optString("author", "").trim(),
-                                text = mText,
-                                isOp = m.optBoolean("isOp", false)
-                            )
+                        val normKey = mText.replace(Regex("\\s+"), " ")
+                        val candidate = PageMessage(
+                            id = m.optString("id", "msg_$i").ifBlank { "msg_$i" },
+                            author = m.optString("author", "").trim(),
+                            text = mText,
+                            isOp = m.optBoolean("isOp", false)
                         )
+                        val prevIdx = seenTextIdx[normKey]
+                        if (prevIdx == null) {
+                            seenTextIdx[normKey] = msgs.size
+                            msgs.add(candidate)
+                        } else {
+                            val prev = msgs[prevIdx]
+                            if ((candidate.isOp && !prev.isOp) || (prev.author.isBlank() && candidate.author.isNotBlank())) {
+                                msgs[prevIdx] = candidate
+                            }
+                        }
                     }
                 }
                 ScanPayload(opName = opName, opUid = opUid, selectedText = selText, attachments = list, messages = msgs)
@@ -586,14 +595,152 @@ class DiscordBrowserActivity : AppCompatActivity() {
         }
     }
 
+    private fun loadBlockedTextAuthors(): MutableList<String> {
+        val raw = getSharedPreferences("st_inbox_prefs", Context.MODE_PRIVATE)
+            .getString("dc_blocked_text_authors", "").orEmpty()
+        val list = mutableListOf<String>()
+        if (raw.isNotBlank()) {
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotEmpty() && list.none { it.equals(s, ignoreCase = true) }) {
+                        list.add(s)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return list
+    }
+
+    private fun saveBlockedTextAuthors(list: List<String>) {
+        val arr = JSONArray()
+        list.forEach { if (it.isNotBlank()) arr.put(it.trim()) }
+        getSharedPreferences("st_inbox_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("dc_blocked_text_authors", arr.toString())
+            .apply()
+    }
+
+    private fun isTextAuthorBlocked(author: String, blockedLower: Set<String>): Boolean {
+        val clean = author.trim().lowercase()
+        return clean.isNotEmpty() && clean in blockedLower
+    }
+
+    private fun showBlockedTextAuthorsSheet(refreshPayload: ScanPayload? = null) {
+        val blocked = loadBlockedTextAuthors()
+        val blockedLower = blocked.map { it.lowercase() }.toSet()
+        val actions = mutableListOf<SheetAction>()
+
+        if (refreshPayload != null) {
+            val authorCounts = LinkedHashMap<String, Int>()
+            for (m in refreshPayload.messages) {
+                val name = m.author.trim()
+                if (name.isNotEmpty() && !isTextAuthorBlocked(name, blockedLower)) {
+                    authorCounts[name] = (authorCounts[name] ?: 0) + 1
+                }
+            }
+            if (authorCounts.isNotEmpty()) {
+                actions.add(
+                    SheetAction("屏蔽当前帖子发言人", "从本帖 ${authorCounts.size} 位发言人中一键屏蔽") {
+                        val pickItems = authorCounts.entries.map { (name, cnt) ->
+                            PickerItem(id = name, title = name, subtitle = "$cnt 条文字 · 点击屏蔽")
+                        }
+                        VaultSheets.searchablePicker(
+                            ctx = this,
+                            title = "选择要屏蔽的发言人",
+                            items = pickItems,
+                            searchHint = "搜索发言人..."
+                        ) { picked ->
+                            val cur = loadBlockedTextAuthors()
+                            if (cur.none { it.equals(picked.id, ignoreCase = true) }) {
+                                cur.add(picked.id)
+                                saveBlockedTextAuthors(cur)
+                            }
+                            toast("已屏蔽「${picked.id}」的文字")
+                            showHoardMessagePicker(refreshPayload)
+                        }
+                    }
+                )
+            }
+        }
+
+        actions.add(
+            SheetAction("手动添加屏蔽用户", "输入用户名，该用户的文字将不进入列表") {
+                VaultSheets.input(
+                    ctx = this,
+                    title = "屏蔽用户文字",
+                    message = "输入要屏蔽的用户名（与帖子中显示的名称一致）。",
+                    hint = "输入用户名...",
+                    confirmText = "屏蔽"
+                ) { raw ->
+                    val clean = raw.trim()
+                    if (clean.isEmpty()) return@input
+                    val cur = loadBlockedTextAuthors()
+                    if (cur.none { it.equals(clean, ignoreCase = true) }) {
+                        cur.add(clean)
+                        saveBlockedTextAuthors(cur)
+                        toast("已屏蔽「$clean」的文字")
+                    } else {
+                        toast("「$clean」已在屏蔽名单中")
+                    }
+                    if (refreshPayload != null) showHoardMessagePicker(refreshPayload)
+                }
+            }
+        )
+
+        if (blocked.isNotEmpty()) {
+            actions.add(
+                SheetAction("解除屏蔽 (${blocked.size})", blocked.joinToString("、").take(40)) {
+                    val unItems = blocked.map { PickerItem(id = it, title = it, subtitle = "点击解除屏蔽") }
+                    VaultSheets.searchablePicker(
+                        ctx = this,
+                        title = "已屏蔽用户 (${blocked.size})",
+                        items = unItems,
+                        searchHint = "搜索已屏蔽用户..."
+                    ) { picked ->
+                        val cur = loadBlockedTextAuthors()
+                        cur.removeAll { it.equals(picked.id, ignoreCase = true) }
+                        saveBlockedTextAuthors(cur)
+                        toast("已解除屏蔽：${picked.id}")
+                        if (refreshPayload != null) showHoardMessagePicker(refreshPayload)
+                    }
+                }
+            )
+        }
+
+        VaultSheets.actionList(
+            ctx = this,
+            title = if (blocked.isEmpty()) "文字屏蔽名单" else "文字屏蔽名单 (${blocked.size})",
+            actions = actions
+        )
+    }
+
     private fun showHoardMessagePicker(payload: ScanPayload) {
-        val msgs = payload.messages
-        if (msgs.isEmpty()) {
+        val allMsgs = payload.messages
+        if (allMsgs.isEmpty()) {
             if (payload.selectedText.isNotBlank()) {
                 showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
             } else {
                 toast("当前屏幕未检测到可囤的帖子文字")
             }
+            return
+        }
+        val blocked = loadBlockedTextAuthors()
+        val blockedLower = blocked.map { it.lowercase() }.toSet()
+        val msgs = allMsgs.filterNot { isTextAuthorBlocked(it.author, blockedLower) }
+        val hiddenCount = allMsgs.size - msgs.size
+        if (msgs.isEmpty()) {
+            VaultSheets.actionList(
+                ctx = this,
+                title = "当前可见文字均已屏蔽 ($hiddenCount 条)",
+                actions = listOf(
+                    SheetAction("管理文字屏蔽名单", "查看或解除已屏蔽的发言人") {
+                        showBlockedTextAuthorsSheet(payload)
+                    }
+                )
+            )
             return
         }
         val byId = msgs.associateBy { it.id }
@@ -613,11 +760,13 @@ class DiscordBrowserActivity : AppCompatActivity() {
             "仅楼主" to { it.id in opIds },
             "长文" to { it.id in longIds }
         )
+        val blockLabel = if (blocked.isNotEmpty()) "屏蔽(${blocked.size})" else "屏蔽"
         VaultSheets.multiSelect(
             ctx = this,
-            title = "选择要囤入的楼层文字 (${msgs.size})",
+            title = if (hiddenCount > 0) "选择楼层文字 (${msgs.size} · 已蔽$hiddenCount)" else "选择要囤入的楼层文字 (${msgs.size})",
             items = items,
             preselectedIds = if (msgs.size == 1) setOf(msgs.first().id) else emptySet(),
+            headerAction = blockLabel to { showBlockedTextAuthorsSheet(payload) },
             primaryConfirmText = "囤入文字",
             showSelectionTools = true,
             searchHint = "搜索消息内容...",
@@ -1097,14 +1246,40 @@ class DiscordBrowserActivity : AppCompatActivity() {
 
     private fun refreshActiveQuickCmdLabel() {
         val active = getActiveQuickCommand()
-        binding.btnQuickCmd.text = if (active.isNotBlank()) active else "指令"
+        binding.btnQuickCmd.text = when {
+            active == "__HOARD_SELECTION__" -> "囤文字"
+            active.isNotBlank() -> active
+            else -> "指令"
+        }
+    }
+
+    private fun triggerHoardTextSelection() {
+        val pageUrl = binding.webDiscord.url.orEmpty()
+        binding.webDiscord.evaluateJavascript(DOM_SCAN_JS) { rawResult ->
+            val rawPayload = parseScanResult(rawResult)
+            lifecycleScope.launch {
+                val payload = withContext(Dispatchers.IO) {
+                    enrichPayloadWithTokenOp(rawPayload, pageUrl)
+                }
+                if (payload.selectedText.isNotBlank()) {
+                    showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
+                } else {
+                    showHoardMessagePicker(payload)
+                }
+            }
+        }
     }
 
     private fun showQuickCommandsSheet() {
         val cmds = loadQuickCommands()
         val active = getActiveQuickCommand()
+        val hoardTextSub = if (active == "__HOARD_SELECTION__") {
+            "当前悬浮快捷键 · 点击立即触发"
+        } else {
+            "点击立即触发并设为悬浮快捷键"
+        }
         val items = mutableListOf(
-            PickerItem(id = "__HOARD_SELECTION__", title = "囤文字", subtitle = "按楼层一键勾选帖子正文，无需拖动选字"),
+            PickerItem(id = "__HOARD_SELECTION__", title = "囤文字", subtitle = hoardTextSub),
             PickerItem(id = "__PRESS_ENTER__", title = "发送输入框", subtitle = "发送当前输入框里的已选指令或内容"),
             PickerItem(id = "__SEND_CUSTOM_TEXT__", title = "发送口令", subtitle = "用原生输入框安全发送口令")
         )
@@ -1119,12 +1294,19 @@ class DiscordBrowserActivity : AppCompatActivity() {
             selectedId = active,
             searchHint = "搜索指令...",
             headerAction = "+ 添加 / 管理" to {
+                val blockedCount = loadBlockedTextAuthors().size
                 VaultSheets.actionList(
                     ctx = this,
                     title = "管理快捷指令",
                     actions = listOf(
                         SheetAction("添加新指令", "例如 /下载、/get、/领卡 等") {
                             showAddQuickCommandDialog()
+                        },
+                        SheetAction(
+                            "文字屏蔽名单",
+                            if (blockedCount > 0) "已屏蔽 $blockedCount 位用户，点击管理" else "屏蔽特定发言人，其文字不进入列表"
+                        ) {
+                            showBlockedTextAuthorsSheet(null)
                         },
                         SheetAction("删除已有指令", "移除不需要的快捷指令", destructive = true) {
                             if (cmds.isEmpty()) {
@@ -1151,20 +1333,8 @@ class DiscordBrowserActivity : AppCompatActivity() {
         ) { picked ->
             when (picked.id) {
                 "__HOARD_SELECTION__" -> {
-                    val pageUrl = binding.webDiscord.url.orEmpty()
-                    binding.webDiscord.evaluateJavascript(DOM_SCAN_JS) { rawResult ->
-                        val rawPayload = parseScanResult(rawResult)
-                        lifecycleScope.launch {
-                            val payload = withContext(Dispatchers.IO) {
-                                enrichPayloadWithTokenOp(rawPayload, pageUrl)
-                            }
-                            if (payload.selectedText.isNotBlank()) {
-                                showHoardTextDialog(payload.selectedText, payload.opName, payload.opUid)
-                            } else {
-                                showHoardMessagePicker(payload)
-                            }
-                        }
-                    }
+                    setActiveQuickCommand("__HOARD_SELECTION__")
+                    triggerHoardTextSelection()
                 }
                 "__PRESS_ENTER__" -> {
                     binding.webDiscord.evaluateJavascript(
@@ -2272,15 +2442,24 @@ class DiscordBrowserActivity : AppCompatActivity() {
                     // Collect visible message text blocks only on-demand when user taps 囤囤 (saves battery!)
                     var msgNodes = scanRoot.querySelectorAll('li[id^="chat-messages-"], div[id^="chat-messages-"]');
                     var seenMsgIds = {};
+                    var seenContentIds = {};
+                    var seenTexts = {};
                     for (var mi = 0; mi < msgNodes.length && collectedMsgs.length < 40; mi++) {
                       var mn = msgNodes[mi];
+                      if (mn.parentElement && mn.parentElement.closest('li[id^="chat-messages-"], div[id^="chat-messages-"]')) continue;
                       var mid = mn.id || ('m_' + mi);
                       if (seenMsgIds[mid]) continue;
                       var contentEl = mn.querySelector('div[id^="message-content-"], div[class*="markup_"]');
                       if (!contentEl) continue;
+                      var cid = contentEl.id || '';
+                      if (cid && seenContentIds[cid]) continue;
                       var mtxt = (contentEl.innerText || contentEl.textContent || '').trim();
                       if (mtxt.length < 20) continue;
+                      var normTxt = mtxt.replace(/\s+/g, ' ');
+                      if (seenTexts[normTxt]) continue;
                       seenMsgIds[mid] = true;
+                      if (cid) seenContentIds[cid] = true;
+                      seenTexts[normTxt] = true;
                       var mMeta = readMsgMeta(mn);
                       var isOpMsg = !!(pool.op && pool.op.name && mMeta.name && mMeta.name === pool.op.name);
                       collectedMsgs.push({
