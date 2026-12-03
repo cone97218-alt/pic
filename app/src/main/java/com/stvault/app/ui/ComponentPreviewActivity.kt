@@ -672,6 +672,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
               <link rel="stylesheet" href="css/mobile-styles.css" />
               $asyncLinks
               $themeOrFallbackCss
+              ${if (boundBgCss.isNotBlank()) "<style id=\"st-bound-bg\">$boundBgCss</style>" else ""}
             </head>
             <body class="$bodyClassAttr">
               $bodyHtml

@@ -31,11 +31,11 @@ object StPreviewDomBuilder {
     const val DEFAULT_USER_TEXT = "这套美化的顶栏、气泡边框、字体和底栏看起来如何？"
 
     val BASE_ST_OVERRIDES_CSS: String = """
-#top-settings-holder { top: 0; left: 0; right: 0; }
-#send_but { display: flex !important; }
-#sheldheader { display: none; }
-/* Horizontal centered Quick Reply bar */
-#qr--bar {
+:where(#top-bar, #top-settings-holder) { top: 0; left: 0; right: 0; }
+:where(#send_but) { display: flex; }
+:where(#sheldheader) { display: none; }
+/* Horizontal centered Quick Reply bar (zero-specificity so themes always win) */
+:where(#qr--bar) {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -45,7 +45,7 @@ object StPreviewDomBuilder {
   overflow-x: auto;
   flex-wrap: nowrap;
 }
-#qr--bar .qr--buttons {
+:where(#qr--bar .qr--buttons) {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -53,7 +53,7 @@ object StPreviewDomBuilder {
   gap: 6px;
   flex-wrap: nowrap;
 }
-#qr--bar .qr--button {
+:where(#qr--bar .qr--button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -173,7 +173,6 @@ object StPreviewDomBuilder {
         boundBgCss: String = "",
         extraAfterChatHtml: String = ""
     ): String {
-        val bgStyleTag = if (boundBgCss.isNotBlank()) "  <style>$boundBgCss</style>\n" else ""
         val aiName = profile.aiNameHtml
         val userName = profile.userNameHtml
         val botAvatar = profile.botAvatarUrl
@@ -182,7 +181,7 @@ object StPreviewDomBuilder {
         val userText = profile.userTextHtml
 
         return """
-$bgStyleTag  <div id="bg1"></div>
+  <div id="bg1"></div>
   <div id="bg_custom"></div>
 
   <div id="top-bar"></div>
@@ -191,46 +190,55 @@ $bgStyleTag  <div id="bg1"></div>
       <div class="drawer-toggle drawer-header">
         <div id="leftNavDrawerIcon" class="drawer-icon fa-solid fa-sliders fa-fw closedIcon" title="AI Response Configuration" data-i18n="[title]AI Response Configuration"></div>
       </div>
+      <div id="left-nav-panel" class="drawer-content closedDrawer"></div>
     </div>
     <div id="sys-settings-button" class="drawer">
       <div class="drawer-toggle drawer-header">
-        <div id="API-status-top" class="drawer-icon fa-solid fa-plug-circle-exclamation fa-fw closedIcon" title="API Connections" data-i18n="[title]API Connections;[no_connection_text]api_no_connection"></div>
+        <div id="API-status-top" class="drawer-icon fa-solid fa-plug fa-fw closedIcon" title="API Connections" data-i18n="[title]API Connections;[no_connection_text]api_no_connection"></div>
       </div>
+      <div id="rm_api_block" class="drawer-content closedDrawer"></div>
     </div>
     <div id="advanced-formatting-button" class="drawer">
       <div class="drawer-toggle">
         <div class="drawer-icon fa-solid fa-font fa-fw closedIcon" title="AI Response Formatting" data-i18n="[title]AI Response Formatting"></div>
       </div>
+      <div id="ai-response-formatting" class="drawer-content closedDrawer"></div>
     </div>
     <div id="WI-SP-button" class="drawer">
       <div class="drawer-toggle drawer-header">
         <div id="WIDrawerIcon" class="drawer-icon fa-solid fa-book-atlas fa-fw closedIcon" title="World Info" data-i18n="[title]World Info"></div>
       </div>
+      <div id="WorldInfo" class="drawer-content closedDrawer"></div>
     </div>
     <div id="user-settings-button" class="drawer">
       <div class="drawer-toggle">
         <div class="drawer-icon fa-solid fa-user-cog fa-fw closedIcon" title="User Settings" data-i18n="[title]User Settings"></div>
       </div>
+      <div id="user-settings-block" class="drawer-content closedDrawer"></div>
     </div>
     <div id="backgrounds-button" class="drawer">
       <div id="backgrounds-drawer-toggle" class="drawer-toggle drawer-header" title="Change Background Image" data-i18n="[title]Change Background Image">
         <div class="drawer-icon fa-solid fa-panorama fa-fw closedIcon"></div>
       </div>
+      <div id="Backgrounds" class="drawer-content closedDrawer"></div>
     </div>
     <div id="extensions-settings-button" class="drawer">
       <div class="drawer-toggle">
         <div class="drawer-icon fa-solid fa-cubes fa-fw closedIcon" title="Extensions" data-i18n="[title]Extensions"></div>
       </div>
+      <div id="rm_extensions_block" class="drawer-content closedDrawer"></div>
     </div>
     <div id="persona-management-button" class="drawer">
       <div class="drawer-toggle">
         <div class="drawer-icon fa-solid fa-face-smile fa-fw closedIcon" title="Persona Management" data-i18n="[title]Persona Management"></div>
       </div>
+      <div id="PersonaManagement" class="drawer-content closedDrawer"></div>
     </div>
     <div id="rightNavHolder" class="drawer">
       <div id="unimportantYes" class="drawer-toggle drawer-header">
         <div id="rightNavDrawerIcon" class="drawer-icon fa-solid fa-address-card fa-fw closedIcon" title="Character Management" data-i18n="[title]Character Management"></div>
       </div>
+      <div id="right-nav-panel" class="drawer-content closedDrawer"></div>
     </div>
   </div>
 
@@ -318,7 +326,7 @@ $bgStyleTag  <div id="bg1"></div>
         </div>
       </div>
 
-      <div class="mes last_mes" mesid="2" ch_name="$aiName" is_user="false" is_system="false">
+      <div class="mes last_mes swipes_visible last_swipe" mesid="2" ch_name="$aiName" is_user="false" is_system="false">
         <div class="for_checkbox"></div><input type="checkbox" class="del_checkbox">
         <div class="mesAvatarWrapper">
           <div class="avatar"><img src="$botAvatar" alt="AI"></div>
@@ -336,6 +344,10 @@ $bgStyleTag  <div id="bg1"></div>
               </div>
             </div>
             <div class="mes_buttons">
+              <div class="extraMesButtons">
+                <div class="mes_button mes_copy fa-solid fa-copy interactable" title="Copy"></div>
+                <div class="mes_button mes_bookmark fa-solid fa-bookmark interactable" title="Bookmark"></div>
+              </div>
               <div class="mes_button extraMesButtonsHint fa-solid fa-ellipsis"></div>
               <div class="mes_button mes_edit fa-solid fa-pencil"></div>
             </div>
@@ -347,7 +359,7 @@ $bgStyleTag  <div id="bg1"></div>
         </div>
         <div class="flex-container swipeRightBlock flexFlowColumn flexNoGap">
           <div class="swipe_right fa-solid fa-chevron-right"></div>
-          <div class="swipes-counter">1/1</div>
+          <div class="swipes-counter swipe-picker-enabled">2/3</div>
         </div>
       </div>
       $extraAfterChatHtml
@@ -366,6 +378,7 @@ $bgStyleTag  <div id="bg1"></div>
         <div id="nonQRFormItems">
           <div id="leftSendForm" class="alignContentCenter">
             <div id="options_button" class="fa-solid fa-bars interactable"></div>
+            <div id="extensionsMenuButton" class="fa-solid fa-magic-wand-sparkles interactable"></div>
           </div>
           <textarea id="send_textarea" name="text" class="mdHotkeys" placeholder="输入消息..." autocomplete="off"></textarea>
           <div id="rightSendForm" class="alignContentCenter">

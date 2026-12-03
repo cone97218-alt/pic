@@ -1240,6 +1240,7 @@ ${StPreviewDomBuilder.BASE_ST_OVERRIDES_CSS}
 <style id="custom-css">
 $safeCustomCss
 </style>
+${if (boundBgCss.isNotBlank()) "<style id=\"st-bound-bg\">$boundBgCss</style>" else ""}
 </head>
 <body class="$bodyClassAttr">
 $bodyHtml
