@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
     private var activeCharCategory = ""
     private var activeWbCategory = ""
     private var activeCompCategory = ""
-    private var activeThemeTab = "cache"
+    private var activeThemeTab = "vault"
     private var searchDebounceJob: Job? = null
 
     private var batchMode = false

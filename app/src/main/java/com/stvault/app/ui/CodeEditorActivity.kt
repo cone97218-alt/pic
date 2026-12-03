@@ -105,11 +105,13 @@ class CodeEditorActivity : AppCompatActivity() {
             binding.btnEditorModeToggle.visibility = View.GONE
             binding.btnEditorFormat.visibility = View.GONE
             binding.btnEditorReassign.visibility = View.GONE
+            binding.btnEditorAdd.visibility = View.GONE
             if (itemType != ITEM_THEME_CSS) {
                 binding.btnEditorPreview.visibility = View.VISIBLE
             }
         } else {
             binding.btnEditorReassign.setOnClickListener { showReassignModuleSheet() }
+            binding.btnEditorAdd.setOnClickListener { onMetaAddClicked() }
         }
 
         binding.btnEditorClose.setOnClickListener { confirmExit() }
@@ -577,6 +579,25 @@ class CodeEditorActivity : AppCompatActivity() {
             else -> "分段"
         }
         binding.tvEditorMeta.text = "$modLabel · $mode · $size · ${if (dirty) "未保存" else "已同步"}"
+        val root = parsedRoot
+        val canAdd = !showingRawMode && !showingMdPreview && itemType.isEmpty() && root != null && (
+            module == MODULE_PRESET ||
+                module == MODULE_WORLDBOOK ||
+                (module == MODULE_CHARACTER && (root.optJSONObject("data") ?: root).optJSONObject("character_book") != null)
+            )
+        binding.btnEditorAdd.visibility = if (canAdd) View.VISIBLE else View.GONE
+    }
+
+    private fun onMetaAddClicked() {
+        val root = parsedRoot ?: return
+        when (module) {
+            MODULE_PRESET -> promptAddPresetPrompt(root)
+            MODULE_WORLDBOOK -> promptAddWorldBookEntry(root)
+            MODULE_CHARACTER -> {
+                val book = (root.optJSONObject("data") ?: root).optJSONObject("character_book") ?: return
+                promptAddWorldBookEntry(book)
+            }
+        }
     }
 
     // ==================== VISUAL BUILDERS ====================
@@ -656,10 +677,10 @@ class CodeEditorActivity : AppCompatActivity() {
                 addEntryCard(
                     box, title, "${entry.optString("content", "").length} 字", null,
                     listOf(
-                        LazyField("条目名称", { entry.optString("comment", entry.optString("name", "")) }, {
+                        LazyField("名称", { entry.optString("comment", entry.optString("name", "")) }, {
                             if (entry.has("comment") || !entry.has("name")) entry.put("comment", it.trim()) else entry.put("name", it.trim())
                         }, single = true),
-                        LazyField("触发关键词（逗号分隔）", {
+                        LazyField("关键词", {
                             val a = entry.optJSONArray("key") ?: entry.optJSONArray("keys")
                             buildString {
                                 if (a != null) for (k in 0 until a.length()) {
@@ -673,7 +694,10 @@ class CodeEditorActivity : AppCompatActivity() {
                         }, single = true),
                         LazyField("正文", { entry.optString("content", "") }, { entry.put("content", it) }, minLines = 16)
                     ),
-                    expanded = true
+                    expanded = true,
+                    propBarBuilder = { bar, setDot ->
+                        populateWorldEntryChips(bar, container, entry, allowDelete = false, onDotChanged = setDot)
+                    }
                 )
             }
             ITEM_PRESET_PROMPT -> {
@@ -694,10 +718,13 @@ class CodeEditorActivity : AppCompatActivity() {
                 addEntryCard(
                     box, pName, "${p.optString("role", "system")} · ${p.optString("content", "").length} 字", null,
                     listOf(
-                        LazyField("标题", { p.optString("name", "") }, { p.put("name", it.trim()) }, single = true),
+                        LazyField("名称", { p.optString("name", "") }, { p.put("name", it.trim()) }, single = true),
                         LazyField("正文", { p.optString("content", "") }, { p.put("content", it) }, minLines = 18)
                     ),
-                    expanded = true
+                    expanded = true,
+                    propBarBuilder = { bar, setDot ->
+                        populatePresetPromptChips(bar, root, p, orderPos = -1, totalOrdered = 0, allowManage = false, onDotChanged = setDot)
+                    }
                 )
             }
             ITEM_THEME_CSS -> {
@@ -845,50 +872,223 @@ class CodeEditorActivity : AppCompatActivity() {
         if (name.isEmpty()) updateMetaBar()
     }
 
-    private fun buildPresetVisual(box: LinearLayout, root: JSONObject, q: String) {
-        if (q.isEmpty()) {
-            addSubtleAddButton(box, "+ 新增提示词") { promptAddPresetPrompt(root) }
+    private fun getPrimaryPromptOrderArray(root: JSONObject): JSONArray? {
+        val groups = root.optJSONArray("prompt_order") ?: return null
+        if (groups.length() == 0) return null
+        // Prefer character_id == 100001 (SillyTavern default global order), else last non-empty order
+        var fallback: JSONArray? = null
+        for (i in 0 until groups.length()) {
+            val g = groups.optJSONObject(i) ?: continue
+            val ord = g.optJSONArray("order") ?: continue
+            if (g.optInt("character_id", -1) == 100001) return ord
+            if (fallback == null || ord.length() > fallback.length()) fallback = ord
         }
+        return fallback
+    }
+
+    private fun isPromptLinked(root: JSONObject, identifier: String): Boolean {
+        val ord = getPrimaryPromptOrderArray(root) ?: return true
+        for (i in 0 until ord.length()) {
+            if (ord.optJSONObject(i)?.optString("identifier", "") == identifier) return true
+        }
+        return false
+    }
+
+    private fun isPromptEnabled(root: JSONObject, p: JSONObject): Boolean {
+        val id = p.optString("identifier", "")
+        val ord = getPrimaryPromptOrderArray(root)
+        if (ord != null && id.isNotEmpty()) {
+            for (i in 0 until ord.length()) {
+                val o = ord.optJSONObject(i) ?: continue
+                if (o.optString("identifier", "") == id && o.has("enabled")) {
+                    return o.optBoolean("enabled", true)
+                }
+            }
+        }
+        return p.optBoolean("enabled", true)
+    }
+
+    private fun setPromptEnabled(root: JSONObject, p: JSONObject, enabled: Boolean) {
+        p.put("enabled", enabled)
+        val id = p.optString("identifier", "")
+        val groups = root.optJSONArray("prompt_order")
+        if (groups != null && id.isNotEmpty()) {
+            for (i in 0 until groups.length()) {
+                val ord = groups.optJSONObject(i)?.optJSONArray("order") ?: continue
+                for (j in 0 until ord.length()) {
+                    val o = ord.optJSONObject(j) ?: continue
+                    if (o.optString("identifier", "") == id) o.put("enabled", enabled)
+                }
+            }
+        }
+    }
+
+    private fun setPromptLinked(root: JSONObject, p: JSONObject, linked: Boolean) {
+        val id = p.optString("identifier", "")
+        if (id.isEmpty()) return
+        val groups = root.optJSONArray("prompt_order") ?: JSONArray().also {
+            val g = JSONObject().put("character_id", 100001).put("order", JSONArray())
+            it.put(g)
+            root.put("prompt_order", it)
+        }
+        for (i in 0 until groups.length()) {
+            val grp = groups.optJSONObject(i) ?: continue
+            val ord = grp.optJSONArray("order") ?: continue
+            if (linked) {
+                var exists = false
+                for (j in 0 until ord.length()) {
+                    if (ord.optJSONObject(j)?.optString("identifier", "") == id) {
+                        exists = true; break
+                    }
+                }
+                if (!exists) {
+                    ord.put(JSONObject().put("identifier", id).put("enabled", p.optBoolean("enabled", true)))
+                }
+            } else {
+                val kept = JSONArray()
+                for (j in 0 until ord.length()) {
+                    val o = ord.optJSONObject(j) ?: continue
+                    if (o.optString("identifier", "") != id) kept.put(o)
+                }
+                grp.put("order", kept)
+            }
+        }
+    }
+
+    private fun movePromptToPosition(root: JSONObject, identifier: String, targetOneBased: Int) {
+        val groups = root.optJSONArray("prompt_order") ?: return
+        for (i in 0 until groups.length()) {
+            val grp = groups.optJSONObject(i) ?: continue
+            val ord = grp.optJSONArray("order") ?: continue
+            val list = mutableListOf<JSONObject>()
+            var foundIdx = -1
+            for (j in 0 until ord.length()) {
+                val o = ord.optJSONObject(j) ?: continue
+                if (o.optString("identifier", "") == identifier && foundIdx < 0) foundIdx = list.size
+                list.add(o)
+            }
+            if (foundIdx < 0) continue
+            val item = list.removeAt(foundIdx)
+            val dst = (targetOneBased - 1).coerceIn(0, list.size)
+            list.add(dst, item)
+            val next = JSONArray()
+            list.forEach { next.put(it) }
+            grp.put("order", next)
+        }
+    }
+
+    private fun deletePresetPrompt(root: JSONObject, identifier: String) {
+        val arr = root.optJSONArray("prompts") ?: return
+        val kept = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("identifier", "") != identifier) kept.put(o)
+        }
+        root.put("prompts", kept)
+        val groups = root.optJSONArray("prompt_order")
+        if (groups != null) {
+            for (i in 0 until groups.length()) {
+                val grp = groups.optJSONObject(i) ?: continue
+                val ord = grp.optJSONArray("order") ?: continue
+                val keptOrd = JSONArray()
+                for (j in 0 until ord.length()) {
+                    val o = ord.optJSONObject(j) ?: continue
+                    if (o.optString("identifier", "") != identifier) keptOrd.put(o)
+                }
+                grp.put("order", keptOrd)
+            }
+        }
+    }
+
+    private fun buildPresetVisual(box: LinearLayout, root: JSONObject, q: String) {
         val arr = root.optJSONArray("prompts")
         if (arr == null || arr.length() == 0) {
             box.addView(TextView(this).apply {
-                text = "暂无提示词，点击上方「+ 新增提示词」创建"
+                text = "暂无提示词，点右上角「+ 新增」创建"
                 setTextColor(col(R.color.text_muted))
                 textSize = 12.5f
                 setPadding(dp(4), dp(10), dp(4), dp(10))
             })
             return
         }
-        val orderedIndices = mutableListOf<Int>()
+        val byId = LinkedHashMap<String, JSONObject>()
+        val rawList = mutableListOf<JSONObject>()
         for (i in 0 until arr.length()) {
             val p = arr.optJSONObject(i) ?: continue
             val id = p.optString("identifier", "")
-            if (newlyAddedKey != null && id == newlyAddedKey) {
-                orderedIndices.add(0, i)
-            } else {
-                orderedIndices.add(i)
+            if (id.isNotEmpty()) byId[id] = p
+            rawList.add(p)
+        }
+
+        // Order linked prompts by prompt_order, then unlinked prompts
+        data class PromptRow(val obj: JSONObject, val orderPos: Int)
+        val rows = mutableListOf<PromptRow>()
+        val ord = getPrimaryPromptOrderArray(root)
+        val seenIds = HashSet<String>()
+        var totalOrdered = 0
+        if (ord != null && ord.length() > 0) {
+            for (i in 0 until ord.length()) {
+                val id = ord.optJSONObject(i)?.optString("identifier", "").orEmpty()
+                val p = byId[id] ?: continue
+                if (seenIds.add(id)) {
+                    totalOrdered++
+                    rows.add(PromptRow(p, totalOrdered))
+                }
+            }
+            for (p in rawList) {
+                val id = p.optString("identifier", "")
+                if (id.isEmpty() || seenIds.add(id)) {
+                    rows.add(PromptRow(p, -1))
+                }
+            }
+        } else {
+            rawList.forEachIndexed { idx, p -> rows.add(PromptRow(p, idx + 1)) }
+            totalOrdered = rawList.size
+        }
+
+        if (newlyAddedKey != null) {
+            val idx = rows.indexOfFirst { it.obj.optString("identifier", "") == newlyAddedKey }
+            if (idx > 0) {
+                val item = rows.removeAt(idx)
+                rows.add(0, item)
             }
         }
+
         val items = mutableListOf<() -> Unit>()
-        for (i in orderedIndices) {
-            val p = arr.optJSONObject(i) ?: continue
+        for (row in rows) {
+            val p = row.obj
             val id = p.optString("identifier", "")
-            val pName = p.optString("name", id.ifBlank { "提示词 #${i + 1}" })
+            val isMarker = p.optBoolean("marker", false)
+            val pName = p.optString("name", id.ifBlank { "提示词" })
             val content = p.optString("content", "")
             if (q.isNotEmpty() && !pName.lowercase().contains(q) && !content.lowercase().contains(q)) continue
-            val enabled = p.optBoolean("enabled", true)
+            val enabled = isPromptEnabled(root, p)
             val isNew = newlyAddedKey != null && id == newlyAddedKey
+            val posPrefix = if (row.orderPos > 0) "#${row.orderPos}" else "未连接"
+            val sub = buildString {
+                append("$posPrefix · ${p.optString("role", "system")}")
+                if (p.optInt("injection_position", 0) == 1) append(" · @D${p.optInt("injection_depth", 4)}")
+                if (!isMarker) append(" · ${content.length} 字") else append(" · 占位")
+            }
+            val fields = if (isMarker) {
+                emptyList()
+            } else {
+                listOf(
+                    LazyField("名称", { p.optString("name", "") }, { p.put("name", it.trim()) }, single = true),
+                    LazyField("正文", { p.optString("content", "") }, { p.put("content", it) }, minLines = 6)
+                )
+            }
             items.add {
                 addEntryCard(
-                    box, pName.ifBlank { "提示词 #${i + 1}" },
-                    "#${i + 1} · ${p.optString("role", "system")} · ${content.length} 字",
-                    if (enabled) Color.parseColor("#16A34A") else Color.parseColor("#8E8E98"),
-                    listOf(
-                        LazyField("标题", { p.optString("name", "") }, { p.put("name", it.trim()) }, single = true),
-                        LazyField("正文", { p.optString("content", "") }, { p.put("content", it) }, minLines = 6)
-                    ),
+                    box, pName.ifBlank { "提示词" },
+                    sub,
+                    if (enabled) Color.parseColor("#2F7D57") else Color.parseColor("#8E8E98"),
+                    fields,
                     expanded = isNew,
-                    preview = content
+                    preview = if (isMarker) null else content,
+                    propBarBuilder = { bar, setDot ->
+                        populatePresetPromptChips(bar, root, p, row.orderPos, totalOrdered, allowManage = true, onDotChanged = setDot)
+                    }
                 )
             }
         }
@@ -897,9 +1097,6 @@ class CodeEditorActivity : AppCompatActivity() {
 
     /** Works for both a worldbook root and a character's character_book (entries as object or array). */
     private fun buildWorldEntries(box: LinearLayout, container: JSONObject, q: String, @Suppress("UNUSED_PARAMETER") unused: String?) {
-        if (q.isEmpty()) {
-            addSubtleAddButton(box, "+ 新增条目") { promptAddWorldBookEntry(container) }
-        }
         val list = mutableListOf<JSONObject>()
         container.optJSONObject("entries")?.let { o ->
             val it = o.keys()
@@ -909,7 +1106,7 @@ class CodeEditorActivity : AppCompatActivity() {
         }
         if (list.isEmpty()) {
             box.addView(TextView(this).apply {
-                text = "暂无条目，点击上方「+ 新增条目」创建"
+                text = "暂无条目，点右上角「+ 新增」创建"
                 setTextColor(col(R.color.text_muted))
                 textSize = 12.5f
                 setPadding(dp(4), dp(10), dp(4), dp(10))
@@ -939,22 +1136,24 @@ class CodeEditorActivity : AppCompatActivity() {
             val content = e.optString("content", "")
             if (q.isNotEmpty() && !comment.lowercase().contains(q) && !keysJoined.lowercase().contains(q) &&
                 !content.lowercase().contains(q)) continue
-            val enabled = if (e.has("disable")) !e.optBoolean("disable", false) else e.optBoolean("enabled", true)
-            val dot = when {
-                !enabled -> Color.parseColor("#8E8E98")
-                e.optBoolean("constant", false) -> Color.parseColor("#3B82F6")
-                else -> Color.parseColor("#16A34A")
-            }
+            val dot = computeWorldEntryDot(e)
+            val posLabel = formatWorldPosShort(e)
+            val ordNum = e.optInt("order", e.optInt("insertion_order", 100))
             val isNew = newlyAddedKey != null && uidStr == newlyAddedKey
             items.add {
                 addEntryCard(
                     box, comment.ifBlank { keysJoined.ifBlank { "条目 #${idx + 1}" } },
-                    "${if (keysJoined.isNotEmpty()) "$keysJoined · " else ""}${content.length} 字", dot,
+                    buildString {
+                        append("$posLabel · 顺序 $ordNum")
+                        if (keysJoined.isNotEmpty()) append(" · $keysJoined")
+                        append(" · ${content.length} 字")
+                    },
+                    dot,
                     listOf(
-                        LazyField("条目名称", { e.optString("comment", e.optString("name", "")) }, {
+                        LazyField("名称", { e.optString("comment", e.optString("name", "")) }, {
                             if (e.has("comment") || !e.has("name")) e.put("comment", it.trim()) else e.put("name", it.trim())
                         }, single = true),
-                        LazyField("触发关键词（逗号分隔）", {
+                        LazyField("关键词", {
                             val a = e.optJSONArray("key") ?: e.optJSONArray("keys")
                             buildString {
                                 if (a != null) for (k in 0 until a.length()) {
@@ -969,30 +1168,369 @@ class CodeEditorActivity : AppCompatActivity() {
                         LazyField("正文", { e.optString("content", "") }, { e.put("content", it) }, minLines = 6)
                     ),
                     expanded = isNew,
-                    preview = content
+                    preview = content,
+                    propBarBuilder = { bar, setDot ->
+                        populateWorldEntryChips(bar, container, e, allowDelete = true, onDotChanged = setDot)
+                    }
                 )
             }
         }
         addPaged(box, items)
     }
 
-    private fun addSubtleAddButton(parent: LinearLayout, label: String, onClick: () -> Unit) {
-        parent.addView(TextView(this).apply {
+    // ==================== COMPACT PROPERTY CHIPS ====================
+
+    private fun makePropChip(
+        label: String,
+        activeBg: Int? = null,
+        activeText: Int? = null,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
             text = label
-            setTextColor(col(R.color.text_primary))
-            textSize = 12.5f
-            setTypeface(null, Typeface.BOLD)
+            textSize = 11.5f
+            setTextColor(activeText ?: col(R.color.text_muted))
+            if (activeText != null) setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
+            setPadding(dp(9), dp(4), dp(9), dp(4))
             background = GradientDrawable().apply {
-                setColor(col(R.color.pill_accent_bg))
-                setStroke(dp(1), col(R.color.pill_accent_stroke))
-                cornerRadius = dp(10).toFloat()
+                setColor(activeBg ?: col(R.color.surface_2))
+                setStroke(dp(1), if (activeBg != null) Color.TRANSPARENT else col(R.color.border))
+                cornerRadius = dp(7).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)
-            ).apply { bottomMargin = dp(10) }
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(26)
+            ).apply { marginEnd = dp(6) }
+            isClickable = true
+            isFocusable = false
             setOnClickListener { onClick() }
-        })
+        }
+    }
+
+    private fun computeWorldEntryDot(e: JSONObject): Int {
+        val enabled = if (e.has("disable")) !e.optBoolean("disable", false) else e.optBoolean("enabled", true)
+        return when {
+            !enabled -> Color.parseColor("#8E8E98")
+            e.optBoolean("constant", false) -> Color.parseColor("#4A7EB5")
+            else -> Color.parseColor("#2F7D57")
+        }
+    }
+
+    private fun getWorldPosCode(e: JSONObject): Int {
+        val raw = e.opt("position")
+        return when (raw) {
+            is Number -> raw.toInt()
+            is String -> when (raw.lowercase()) {
+                "before_char" -> 0
+                "after_char" -> 1
+                "before_an" -> 2
+                "after_an" -> 3
+                "at_depth" -> 4
+                "before_em" -> 5
+                "after_em" -> 6
+                else -> raw.toIntOrNull() ?: 0
+            }
+            else -> 0
+        }
+    }
+
+    private fun formatWorldPosShort(e: JSONObject): String {
+        return when (getWorldPosCode(e)) {
+            0 -> "角色前"
+            1 -> "角色后"
+            2 -> "注释前"
+            3 -> "注释后"
+            4 -> "@D${e.optInt("depth", 4)}"
+            5 -> "示例前"
+            6 -> "示例后"
+            else -> "角色前"
+        }
+    }
+
+    private fun setWorldPosCode(e: JSONObject, code: Int) {
+        if (e.opt("position") is String && (code == 0 || code == 1)) {
+            e.put("position", if (code == 0) "before_char" else "after_char")
+        } else {
+            e.put("position", code)
+        }
+    }
+
+    private fun deleteWorldEntry(container: JSONObject, target: JSONObject) {
+        val obj = container.optJSONObject("entries")
+        if (obj != null) {
+            val it = obj.keys()
+            var keyToRemove: String? = null
+            while (it.hasNext()) {
+                val k = it.next()
+                if (obj.optJSONObject(k) === target) {
+                    keyToRemove = k; break
+                }
+            }
+            if (keyToRemove != null) obj.remove(keyToRemove)
+            return
+        }
+        val arr = container.optJSONArray("entries")
+        if (arr != null) {
+            val kept = JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item !== target) kept.put(item)
+            }
+            container.put("entries", kept)
+        }
+    }
+
+    private fun populateWorldEntryChips(
+        bar: LinearLayout,
+        container: JSONObject,
+        e: JSONObject,
+        allowDelete: Boolean,
+        onDotChanged: (Int) -> Unit
+    ) {
+        fun refresh() {
+            bar.removeAllViews()
+            val enabled = if (e.has("disable")) !e.optBoolean("disable", false) else e.optBoolean("enabled", true)
+            val constant = e.optBoolean("constant", false)
+            val posCode = getWorldPosCode(e)
+            val depth = e.optInt("depth", 4)
+            val order = e.optInt("order", e.optInt("insertion_order", 100))
+
+            onDotChanged(computeWorldEntryDot(e))
+
+            // 1. 启用 / 停用
+            bar.addView(makePropChip(
+                label = if (enabled) "启用" else "停用",
+                activeBg = if (enabled) Color.parseColor("#1A2F7D57") else null,
+                activeText = if (enabled) Color.parseColor("#2F7D57") else null
+            ) {
+                val next = !enabled
+                e.put("disable", !next)
+                if (e.has("enabled")) e.put("enabled", next)
+                dirty = true; updateMetaBar(); refresh()
+            })
+
+            // 2. 蓝灯 / 绿灯
+            bar.addView(makePropChip(
+                label = if (constant) "蓝灯" else "绿灯",
+                activeBg = if (constant) Color.parseColor("#1A4A7EB5") else Color.parseColor("#1A2F7D57"),
+                activeText = if (constant) Color.parseColor("#4A7EB5") else Color.parseColor("#2F7D57")
+            ) {
+                e.put("constant", !constant)
+                dirty = true; updateMetaBar(); refresh()
+            })
+
+            // 3. 插入位置
+            val posNames = listOf("角色前", "角色后", "注释前", "注释后", "@D", "示例前", "示例后")
+            bar.addView(makePropChip("${posNames.getOrElse(posCode) { "角色前" }} ▾") {
+                VaultSheets.actionList(
+                    this, "插入位置",
+                    posNames.mapIndexed { idx, name ->
+                        SheetAction(name, checked = idx == posCode) {
+                            setWorldPosCode(e, idx)
+                            dirty = true; updateMetaBar(); refresh()
+                        }
+                    }
+                )
+            })
+
+            // 4. 深度（仅 @D 时显示）
+            if (posCode == 4) {
+                bar.addView(makePropChip("深度 $depth") {
+                    VaultSheets.input(this, "插入深度", hint = "数字，默认 4", initialValue = depth.toString(), confirmText = "确定") { s ->
+                        s.trim().toIntOrNull()?.coerceIn(0, 999)?.let { v ->
+                            e.put("depth", v)
+                            dirty = true; updateMetaBar(); refresh()
+                        }
+                    }
+                })
+            }
+
+            // 5. 顺序权重
+            bar.addView(makePropChip("顺序 $order") {
+                VaultSheets.input(this, "顺序权重", hint = "数字，默认 100", initialValue = order.toString(), confirmText = "确定") { s ->
+                    s.trim().toIntOrNull()?.let { v ->
+                        e.put("order", v)
+                        if (e.has("insertion_order")) e.put("insertion_order", v)
+                        dirty = true; updateMetaBar(); refresh()
+                    }
+                }
+            })
+
+            // 6. 删除
+            if (allowDelete) {
+                bar.addView(makePropChip(
+                    label = "删除",
+                    activeBg = Color.parseColor("#16C83E3B"),
+                    activeText = col(R.color.red)
+                ) {
+                    val name = e.optString("comment", e.optString("name", "")).ifBlank { "此条目" }
+                    VaultSheets.confirm(this, "删除条目", "确定删除「$name」？", "删除", "取消", destructive = true) {
+                        flushVisualEdits()
+                        deleteWorldEntry(container, e)
+                        dirty = true
+                        buildVisualSections(binding.etEditorFind.text?.toString()?.trim().orEmpty())
+                        updateMetaBar()
+                    }
+                })
+            }
+        }
+        refresh()
+    }
+
+    private fun populatePresetPromptChips(
+        bar: LinearLayout,
+        root: JSONObject,
+        p: JSONObject,
+        orderPos: Int,
+        totalOrdered: Int,
+        allowManage: Boolean,
+        onDotChanged: (Int) -> Unit
+    ) {
+        fun refresh() {
+            bar.removeAllViews()
+            val id = p.optString("identifier", "")
+            val isMarker = p.optBoolean("marker", false)
+            val enabled = isPromptEnabled(root, p)
+            val role = p.optString("role", "system")
+            val injPos = p.optInt("injection_position", 0)
+            val injDepth = p.optInt("injection_depth", 4)
+            val linked = isPromptLinked(root, id)
+
+            onDotChanged(if (enabled) Color.parseColor("#2F7D57") else Color.parseColor("#8E8E98"))
+
+            // 1. 启用 / 停用
+            bar.addView(makePropChip(
+                label = if (enabled) "启用" else "停用",
+                activeBg = if (enabled) Color.parseColor("#1A2F7D57") else null,
+                activeText = if (enabled) Color.parseColor("#2F7D57") else null
+            ) {
+                setPromptEnabled(root, p, !enabled)
+                dirty = true; updateMetaBar(); refresh()
+            })
+
+            if (!isMarker) {
+                // 2. 身份
+                bar.addView(makePropChip("$role ▾") {
+                    val roles = listOf("system", "user", "assistant")
+                    VaultSheets.actionList(
+                        this, "身份",
+                        roles.map { r ->
+                            SheetAction(r, checked = r == role) {
+                                p.put("role", r)
+                                dirty = true; updateMetaBar(); refresh()
+                            }
+                        }
+                    )
+                })
+
+                // 3. 位置（相对 / @D）
+                bar.addView(makePropChip(if (injPos == 1) "@D ▾" else "相对 ▾") {
+                    VaultSheets.actionList(
+                        this, "注入位置",
+                        listOf(
+                            SheetAction("相对位置", checked = injPos != 1) {
+                                p.put("injection_position", 0)
+                                dirty = true; updateMetaBar(); refresh()
+                            },
+                            SheetAction("对话内 @D", checked = injPos == 1) {
+                                p.put("injection_position", 1)
+                                dirty = true; updateMetaBar(); refresh()
+                            }
+                        )
+                    )
+                })
+
+                if (injPos == 1) {
+                    bar.addView(makePropChip("深度 $injDepth") {
+                        VaultSheets.input(this, "注入深度", hint = "数字，默认 4", initialValue = injDepth.toString(), confirmText = "确定") { s ->
+                            s.trim().toIntOrNull()?.coerceIn(0, 999)?.let { v ->
+                                p.put("injection_depth", v)
+                                dirty = true; updateMetaBar(); refresh()
+                            }
+                        }
+                    })
+                }
+            }
+
+            // 4. 连接态
+            if (id.isNotEmpty()) {
+                bar.addView(makePropChip(
+                    label = if (linked) "已连接" else "未连接",
+                    activeBg = if (linked) Color.parseColor("#1418181B") else null,
+                    activeText = if (linked) col(R.color.text_primary) else null
+                ) {
+                    flushVisualEdits()
+                    setPromptLinked(root, p, !linked)
+                    dirty = true
+                    if (allowManage) {
+                        newlyAddedKey = null
+                        buildVisualSections(binding.etEditorFind.text?.toString()?.trim().orEmpty())
+                    } else {
+                        refresh()
+                    }
+                    updateMetaBar()
+                })
+            }
+
+            // 5. 位序（一步移至指定位置，不需反复上移下移）
+            if (allowManage && linked && orderPos > 0 && totalOrdered > 1 && id.isNotEmpty()) {
+                bar.addView(makePropChip("#$orderPos ▾") {
+                    VaultSheets.actionList(
+                        this, "调整位序（当前 #$orderPos / $totalOrdered）",
+                        listOf(
+                            SheetAction("移至指定位置") {
+                                VaultSheets.input(this, "移至第几位", hint = "1 ~ $totalOrdered", initialValue = orderPos.toString(), confirmText = "移动") { s ->
+                                    s.trim().toIntOrNull()?.let { targetPos ->
+                                        flushVisualEdits()
+                                        movePromptToPosition(root, id, targetPos)
+                                        newlyAddedKey = null
+                                        dirty = true
+                                        buildVisualSections(binding.etEditorFind.text?.toString()?.trim().orEmpty())
+                                        updateMetaBar()
+                                    }
+                                }
+                            },
+                            SheetAction("置顶 (#1)") {
+                                flushVisualEdits()
+                                movePromptToPosition(root, id, 1)
+                                newlyAddedKey = null
+                                dirty = true
+                                buildVisualSections(binding.etEditorFind.text?.toString()?.trim().orEmpty())
+                                updateMetaBar()
+                            },
+                            SheetAction("置底 (#$totalOrdered)") {
+                                flushVisualEdits()
+                                movePromptToPosition(root, id, totalOrdered)
+                                newlyAddedKey = null
+                                dirty = true
+                                buildVisualSections(binding.etEditorFind.text?.toString()?.trim().orEmpty())
+                                updateMetaBar()
+                            }
+                        )
+                    )
+                })
+            }
+
+            // 6. 删除
+            if (allowManage && !isMarker && id.isNotEmpty()) {
+                bar.addView(makePropChip(
+                    label = "删除",
+                    activeBg = Color.parseColor("#16C83E3B"),
+                    activeText = col(R.color.red)
+                ) {
+                    val name = p.optString("name", id).ifBlank { "此提示词" }
+                    VaultSheets.confirm(this, "删除提示词", "确定删除「$name」？", "删除", "取消", destructive = true) {
+                        flushVisualEdits()
+                        deletePresetPrompt(root, id)
+                        newlyAddedKey = null
+                        dirty = true
+                        buildVisualSections(binding.etEditorFind.text?.toString()?.trim().orEmpty())
+                        updateMetaBar()
+                    }
+                })
+            }
+        }
+        refresh()
     }
 
     private fun promptAddPresetPrompt(root: JSONObject) {
@@ -1258,7 +1796,8 @@ class CodeEditorActivity : AppCompatActivity() {
         dotColor: Int?,
         fields: List<LazyField>,
         expanded: Boolean = false,
-        preview: String? = null
+        preview: String? = null,
+        propBarBuilder: ((LinearLayout, (Int) -> Unit) -> Unit)? = null
     ) {
         val card = MaterialCardView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1281,10 +1820,13 @@ class CodeEditorActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        if (dotColor != null) {
+        val dotDrawable = if (dotColor != null) {
+            GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(dotColor) }
+        } else null
+        if (dotDrawable != null) {
             header.addView(View(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(dotColor) }
+                background = dotDrawable
             })
         }
         header.addView(TextView(this).apply {
@@ -1384,6 +1926,21 @@ class CodeEditorActivity : AppCompatActivity() {
         fun inflateBody() {
             if (inflated) return
             inflated = true
+            if (propBarBuilder != null) {
+                val hsv = android.widget.HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+                val chipRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                hsv.addView(chipRow)
+                body.addView(hsv)
+                propBarBuilder(chipRow) { newDot -> dotDrawable?.setColor(newDot) }
+            }
             for (fld in fields) {
                 val value = fld.get()
                 if (value.length > MAX_EDIT_CHARS) {

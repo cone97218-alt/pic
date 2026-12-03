@@ -281,6 +281,20 @@
             android:textSize="11sp" />
 
         <TextView
+            android:id="@+id/btnEditorAdd"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="8dp"
+            android:text="+ 新增"
+            android:textColor="@color/text_primary"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/btnEditorReassign"
             android:layout_width="wrap_content"
             android:layout_height="match_parent"
@@ -380,7 +394,6 @@
                 android:layout_marginBottom="6dp"
                 android:background="@drawable/bg_floating_dock"
                 android:clickable="true"
-                android:elevation="4dp"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="↑"
@@ -394,7 +407,6 @@
                 android:layout_height="34dp"
                 android:background="@drawable/bg_floating_dock"
                 android:clickable="true"
-                android:elevation="4dp"
                 android:focusable="true"
                 android:gravity="center"
                 android:text="↓"
