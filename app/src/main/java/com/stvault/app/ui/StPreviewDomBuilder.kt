@@ -211,7 +211,6 @@ object StPreviewDomBuilder {
         return """
   <div id="preloader" style="display: none;"></div>
   <div id="bg1"></div>
-  <div id="bg_custom"></div>
 
   <div id="top-bar"></div>
   <div id="top-settings-holder">
