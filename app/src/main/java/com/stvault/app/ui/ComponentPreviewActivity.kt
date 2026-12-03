@@ -614,7 +614,6 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 :root {
                   ${themeBundle.rootVars}
                 }
-                ${StPreviewDomBuilder.BASE_ST_OVERRIDES_CSS}
                 $sandboxLogCss
               </style>
               <style id="custom-css">
@@ -637,7 +636,6 @@ class ComponentPreviewActivity : AppCompatActivity() {
                   --SmartThemeShadowColor: rgba(0,0,0,0.22);
                   --SmartThemeFastUIBGColor: $bg;
                 }
-                ${StPreviewDomBuilder.BASE_ST_OVERRIDES_CSS}
                 $sandboxLogCss
               </style>
             """.trimIndent()
@@ -652,7 +650,6 @@ class ComponentPreviewActivity : AppCompatActivity() {
         """.trimIndent()
         val bodyHtml = StPreviewDomBuilder.buildBodyHtml(
             profile = profile,
-            boundBgCss = boundBgCss,
             extraAfterChatHtml = extraAfterChatHtml
         )
 
@@ -669,6 +666,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
               <link rel="stylesheet" href="css/st-tailwind.css" />
               <link rel="stylesheet" href="css/backgrounds.css" />
               <link rel="stylesheet" href="css/toggle-dependent.css" />
+              <link rel="stylesheet" href="css/quick-reply.css" />
               <link rel="stylesheet" href="css/mobile-styles.css" />
               $asyncLinks
               $themeOrFallbackCss
@@ -676,6 +674,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
             </head>
             <body class="$bodyClassAttr">
               $bodyHtml
+              ${StPreviewDomBuilder.DOC_HEIGHT_SCRIPT}
               <script>
               (function(){
                 var logs = [];

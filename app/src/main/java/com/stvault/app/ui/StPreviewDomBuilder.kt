@@ -18,10 +18,11 @@ data class StPreviewProfile(
 )
 
 /**
- * Shared real SillyTavern DOM & preview profile builder used by both
- * [ThemePreviewActivity] and [ComponentPreviewActivity] (helper script preview)
- * so both views render the exact same SillyTavern layout, top bar, avatars,
- * messages (including native reasoning block), and input dock.
+ * Shared 1:1 official SillyTavern DOM & preview profile builder used by both
+ * [ThemePreviewActivity] and [ComponentPreviewActivity] (helper script preview).
+ * Structure strictly matches official SillyTavern release `public/index.html`
+ * and `#message_template` so native CSS (`style.css`, `mobile-styles.css`,
+ * `quick-reply.css`) and user themes apply without hand-written override hacks.
  */
 object StPreviewDomBuilder {
 
@@ -30,36 +31,16 @@ object StPreviewDomBuilder {
     const val DEFAULT_AI_TEXT = "欢迎回到酒馆。这是一段基于真实酒馆前端样式渲染的主题预览。"
     const val DEFAULT_USER_TEXT = "这套美化的顶栏、气泡边框、字体和底栏看起来如何？"
 
-    val BASE_ST_OVERRIDES_CSS: String = """
-:where(#top-bar, #top-settings-holder) { top: 0; left: 0; right: 0; }
-:where(#send_but) { display: flex; }
-:where(#sheldheader) { display: none; }
-/* Horizontal centered Quick Reply bar (zero-specificity so themes always win) */
-:where(#qr--bar) {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 4px 6px;
-  overflow-x: auto;
-  flex-wrap: nowrap;
-}
-:where(#qr--bar .qr--buttons) {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  flex-wrap: nowrap;
-}
-:where(#qr--bar .qr--button) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
+    val DOC_HEIGHT_SCRIPT: String = """
+<script>
+(function(){
+  var documentHeight = function(){
+    document.documentElement.style.setProperty('--doc-height', window.innerHeight + 'px');
+  };
+  window.addEventListener('resize', documentHeight);
+  documentHeight();
+})();
+</script>
     """.trimIndent()
 
     fun escHtml(s: String): String = s
@@ -168,9 +149,51 @@ object StPreviewDomBuilder {
         }
     }
 
+    private fun buildMesButtonsHtml(): String = """
+            <div class="mes_buttons">
+              <div title="Message Actions" class="mes_button extraMesButtonsHint fa-solid fa-ellipsis" data-i18n="[title]Message Actions"></div>
+              <div class="extraMesButtons">
+                <div title="Translate message" class="mes_button mes_translate fa-solid fa-language" data-i18n="[title]Translate message"></div>
+                <div title="Exclude message from prompts" class="mes_button mes_hide fa-solid fa-eye" data-i18n="[title]Exclude message from prompts"></div>
+                <div title="Create checkpoint" class="mes_button mes_create_bookmark fa-regular fa-solid fa-flag-checkered" data-i18n="[title]Create checkpoint"></div>
+                <div title="Create branch" class="mes_button mes_create_branch fa-regular fa-code-branch" data-i18n="[title]Create Branch"></div>
+                <div title="Copy" class="mes_button mes_copy fa-solid fa-copy" data-i18n="[title]Copy"></div>
+              </div>
+              <div class="mes_button mes_bookmark fa-solid fa-flag"></div>
+              <div title="Edit" class="mes_button mes_edit fa-solid fa-pencil" data-i18n="[title]Edit"></div>
+            </div>
+            <div class="mes_edit_buttons">
+              <div class="mes_edit_done menu_button fa-solid fa-check" title="Confirm"></div>
+              <div class="mes_edit_copy menu_button fa-solid fa-copy" title="Copy this message"></div>
+              <div class="mes_edit_add_reasoning menu_button fa-solid fa-lightbulb" title="Add a reasoning block"></div>
+              <div class="mes_edit_cancel menu_button fa-solid fa-xmark" title="Cancel"></div>
+            </div>
+    """.trimIndent()
+
+    private fun buildReasoningBlockHtml(contentHtml: String): String = """
+          <details class="mes_reasoning_details">
+            <summary class="mes_reasoning_summary flex-container">
+              <div class="mes_reasoning_header_block flex-container">
+                <div class="mes_reasoning_header flex-container">
+                  <span class="mes_reasoning_header_title" data-i18n="Thought for some time">思考了 3 秒</span>
+                  <div class="mes_reasoning_arrow fa-solid fa-chevron-up"></div>
+                </div>
+              </div>
+              <div class="mes_reasoning_actions flex-container">
+                <div class="mes_reasoning_edit_done menu_button edit_button fa-solid fa-check" title="Confirm"></div>
+                <div class="mes_reasoning_delete menu_button edit_button fa-solid fa-trash-can" title="Remove reasoning"></div>
+                <div class="mes_reasoning_edit_cancel menu_button edit_button fa-solid fa-xmark" title="Cancel edit"></div>
+                <div class="mes_reasoning_close_all mes_button fa-solid fa-minimize" title="Collapse all reasoning blocks"></div>
+                <div class="mes_reasoning_copy mes_button fa-solid fa-copy" title="Copy reasoning"></div>
+                <div class="mes_reasoning_edit mes_button fa-solid fa-pencil" title="Edit reasoning"></div>
+              </div>
+            </summary>
+            <div class="mes_reasoning">$contentHtml</div>
+          </details>
+    """.trimIndent()
+
     fun buildBodyHtml(
         profile: StPreviewProfile,
-        boundBgCss: String = "",
         extraAfterChatHtml: String = ""
     ): String {
         val aiName = profile.aiNameHtml
@@ -179,8 +202,14 @@ object StPreviewDomBuilder {
         val userAvatar = profile.userAvatarUrl
         val aiText = profile.aiTextHtml
         val userText = profile.userTextHtml
+        val mesButtons = buildMesButtonsHtml()
+        val reasoningBlock = buildReasoningBlockHtml(
+            "<p>观察窗外的雨势与室内炉火，梳理角色的语气与回应节奏，准备以温和而自然的口吻展开对话。</p>"
+        )
+        val emptyReasoningBlock = buildReasoningBlockHtml("")
 
         return """
+  <div id="preloader" style="display: none;"></div>
   <div id="bg1"></div>
   <div id="bg_custom"></div>
 
@@ -190,7 +219,7 @@ object StPreviewDomBuilder {
       <div class="drawer-toggle drawer-header">
         <div id="leftNavDrawerIcon" class="drawer-icon fa-solid fa-sliders fa-fw closedIcon" title="AI Response Configuration" data-i18n="[title]AI Response Configuration"></div>
       </div>
-      <div id="left-nav-panel" class="drawer-content closedDrawer"></div>
+      <div id="left-nav-panel" class="drawer-content fillLeft closedDrawer"></div>
     </div>
     <div id="sys-settings-button" class="drawer">
       <div class="drawer-toggle drawer-header">
@@ -202,7 +231,7 @@ object StPreviewDomBuilder {
       <div class="drawer-toggle">
         <div class="drawer-icon fa-solid fa-font fa-fw closedIcon" title="AI Response Formatting" data-i18n="[title]AI Response Formatting"></div>
       </div>
-      <div id="ai-response-formatting" class="drawer-content closedDrawer"></div>
+      <div id="AdvancedFormatting" class="drawer-content closedDrawer"></div>
     </div>
     <div id="WI-SP-button" class="drawer">
       <div class="drawer-toggle drawer-header">
@@ -220,7 +249,7 @@ object StPreviewDomBuilder {
       <div id="backgrounds-drawer-toggle" class="drawer-toggle drawer-header" title="Change Background Image" data-i18n="[title]Change Background Image">
         <div class="drawer-icon fa-solid fa-panorama fa-fw closedIcon"></div>
       </div>
-      <div id="Backgrounds" class="drawer-content closedDrawer"></div>
+      <div id="Backgrounds" class="drawer-content closedDrawer bg-drawer-layout"></div>
     </div>
     <div id="extensions-settings-button" class="drawer">
       <div class="drawer-toggle">
@@ -238,14 +267,14 @@ object StPreviewDomBuilder {
       <div id="unimportantYes" class="drawer-toggle drawer-header">
         <div id="rightNavDrawerIcon" class="drawer-icon fa-solid fa-address-card fa-fw closedIcon" title="Character Management" data-i18n="[title]Character Management"></div>
       </div>
-      <div id="right-nav-panel" class="drawer-content closedDrawer"></div>
+      <nav id="right-nav-panel" class="drawer-content closedDrawer fillRight"></nav>
     </div>
   </div>
 
   <div id="sheld">
     <div id="sheldheader" class="fa-solid fa-grip drag-grabber"></div>
     <div id="chat">
-      <div class="mes reasoning" mesid="0" ch_name="$aiName" is_user="false" is_system="false" data-reasoning-state="done">
+      <div class="mes reasoning" mesid="0" ch_name="$aiName" is_user="false" is_system="false" bookmark_link="" data-reasoning-state="done">
         <div class="for_checkbox"></div><input type="checkbox" class="del_checkbox">
         <div class="mesAvatarWrapper">
           <div class="avatar"><img src="$botAvatar" alt="AI"></div>
@@ -259,32 +288,20 @@ object StPreviewDomBuilder {
             <div class="flex-container flex1 alignitemscenter">
               <div class="flex-container alignItemsBaseline">
                 <span class="name_text">$aiName</span>
+                <i class="mes_ghost fa-solid fa-ghost" title="This message is invisible for the AI"></i>
                 <small class="timestamp">15:30</small>
               </div>
             </div>
-            <div class="mes_buttons">
-              <div class="mes_button extraMesButtonsHint fa-solid fa-ellipsis"></div>
-              <div class="mes_button mes_edit fa-solid fa-pencil"></div>
-            </div>
+            $mesButtons
           </div>
-          <details class="mes_reasoning_details">
-            <summary class="mes_reasoning_summary">
-              <div class="mes_reasoning_header_block flex-container alignitemscenter">
-                <div class="mes_reasoning_header flex-container flex1 alignitemscenter">
-                  <span class="mes_reasoning_header_title">思考了 3 秒</span>
-                  <div class="mes_reasoning_arrow fa-solid fa-chevron-up"></div>
-                </div>
-              </div>
-            </summary>
-            <div class="mes_reasoning">
-              <p>观察窗外的雨势与室内炉火，梳理角色的语气与回应节奏，准备以温和而自然的口吻展开对话。</p>
-            </div>
-          </details>
+          $reasoningBlock
           <div class="mes_text">
             <p><em>窗外的雨声渐渐小了下来，壁炉里的木柴发出轻微的噼啪声。</em></p>
             <p>$aiText</p>
             <blockquote><p>引用块样式预览 · <code>code</code> 标签样式</p></blockquote>
           </div>
+          <div class="mes_media_wrapper"></div>
+          <div class="mes_file_wrapper"></div>
           <div class="mes_bias"></div>
         </div>
         <div class="flex-container swipeRightBlock flexFlowColumn flexNoGap">
@@ -293,7 +310,7 @@ object StPreviewDomBuilder {
         </div>
       </div>
 
-      <div class="mes" mesid="1" ch_name="$userName" is_user="true" is_system="false">
+      <div class="mes" mesid="1" ch_name="$userName" is_user="true" is_system="false" bookmark_link="">
         <div class="for_checkbox"></div><input type="checkbox" class="del_checkbox">
         <div class="mesAvatarWrapper">
           <div class="avatar"><img src="$userAvatar" alt="User"></div>
@@ -306,18 +323,19 @@ object StPreviewDomBuilder {
             <div class="flex-container flex1 alignitemscenter">
               <div class="flex-container alignItemsBaseline">
                 <span class="name_text">$userName</span>
+                <i class="mes_ghost fa-solid fa-ghost" title="This message is invisible for the AI"></i>
                 <small class="timestamp">15:31</small>
               </div>
             </div>
-            <div class="mes_buttons">
-              <div class="mes_button extraMesButtonsHint fa-solid fa-ellipsis"></div>
-              <div class="mes_button mes_edit fa-solid fa-pencil"></div>
-            </div>
+            $mesButtons
           </div>
+          $emptyReasoningBlock
           <div class="mes_text">
             <p>$userText</p>
             <p><em>合上手中的笔记本，抬头打量着四周的装潢。</em></p>
           </div>
+          <div class="mes_media_wrapper"></div>
+          <div class="mes_file_wrapper"></div>
           <div class="mes_bias"></div>
         </div>
         <div class="flex-container swipeRightBlock flexFlowColumn flexNoGap">
@@ -326,7 +344,7 @@ object StPreviewDomBuilder {
         </div>
       </div>
 
-      <div class="mes last_mes swipes_visible last_swipe" mesid="2" ch_name="$aiName" is_user="false" is_system="false">
+      <div class="mes last_mes swipes_visible last_swipe" mesid="2" ch_name="$aiName" is_user="false" is_system="false" bookmark_link="">
         <div class="for_checkbox"></div><input type="checkbox" class="del_checkbox">
         <div class="mesAvatarWrapper">
           <div class="avatar"><img src="$botAvatar" alt="AI"></div>
@@ -340,21 +358,18 @@ object StPreviewDomBuilder {
             <div class="flex-container flex1 alignitemscenter">
               <div class="flex-container alignItemsBaseline">
                 <span class="name_text">$aiName</span>
+                <i class="mes_ghost fa-solid fa-ghost" title="This message is invisible for the AI"></i>
                 <small class="timestamp">15:32</small>
               </div>
             </div>
-            <div class="mes_buttons">
-              <div class="extraMesButtons">
-                <div class="mes_button mes_copy fa-solid fa-copy interactable" title="Copy"></div>
-                <div class="mes_button mes_bookmark fa-solid fa-bookmark interactable" title="Bookmark"></div>
-              </div>
-              <div class="mes_button extraMesButtonsHint fa-solid fa-ellipsis"></div>
-              <div class="mes_button mes_edit fa-solid fa-pencil"></div>
-            </div>
+            $mesButtons
           </div>
+          $emptyReasoningBlock
           <div class="mes_text">
             <p><strong>加粗文本</strong>、<u>下划线</u> 与 <em>斜体动作</em>。<q>“右上角「设置」可自定义头像与对话文本。”</q></p>
           </div>
+          <div class="mes_media_wrapper"></div>
+          <div class="mes_file_wrapper"></div>
           <div class="mes_bias"></div>
         </div>
         <div class="flex-container swipeRightBlock flexFlowColumn flexNoGap">
@@ -366,15 +381,19 @@ object StPreviewDomBuilder {
     </div>
 
     <div id="form_sheld">
-      <div id="qr--bar" class="flex-container">
-        <div class="qr--buttons">
-          <div class="qr--button menu_button">继续</div>
-          <div class="qr--button menu_button">状态栏</div>
-          <div class="qr--button menu_button">总结</div>
-          <div class="qr--button menu_button">重生成</div>
-        </div>
+      <div id="dialogue_del_mes">
+        <div id="dialogue_del_mes_ok" data-i18n="Delete" class="menu_button">Delete</div>
+        <div id="dialogue_del_mes_cancel" data-i18n="Cancel" class="menu_button">Cancel</div>
       </div>
       <div id="send_form">
+        <div id="qr--bar" class="flex-container">
+          <div class="qr--buttons">
+            <div class="qr--button menu_button">继续</div>
+            <div class="qr--button menu_button">状态栏</div>
+            <div class="qr--button menu_button">总结</div>
+            <div class="qr--button menu_button">重生成</div>
+          </div>
+        </div>
         <div id="nonQRFormItems">
           <div id="leftSendForm" class="alignContentCenter">
             <div id="options_button" class="fa-solid fa-bars interactable"></div>
@@ -382,7 +401,13 @@ object StPreviewDomBuilder {
           </div>
           <textarea id="send_textarea" name="text" class="mdHotkeys" placeholder="输入消息..." autocomplete="off"></textarea>
           <div id="rightSendForm" class="alignContentCenter">
-            <div id="send_but" class="fa-solid fa-paper-plane interactable"></div>
+            <div id="stscript_continue" title="Continue script execution" class="stscript_btn stscript_continue"><i class="fa-solid fa-play"></i></div>
+            <div id="stscript_pause" title="Pause script execution" class="stscript_btn stscript_pause"><i class="fa-solid fa-pause"></i></div>
+            <div id="stscript_stop" title="Abort script execution" class="stscript_btn stscript_stop"><i class="fa-solid fa-stop"></i></div>
+            <div id="mes_stop" title="Abort request" class="mes_stop"><i class="fa-solid fa-circle-stop"></i></div>
+            <div id="mes_impersonate" class="fa-solid fa-user-secret interactable displayNone" title="Ask AI to write your message for you"></div>
+            <div id="mes_continue" class="fa-fw fa-solid fa-arrow-right interactable displayNone" title="Continue the last message"></div>
+            <div id="send_but" class="fa-solid fa-paper-plane interactable" title="Send a message"></div>
           </div>
         </div>
       </div>

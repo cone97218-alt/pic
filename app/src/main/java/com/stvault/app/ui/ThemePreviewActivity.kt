@@ -1213,7 +1213,7 @@ class ThemePreviewActivity : AppCompatActivity() {
             """#bg1 { background-image: url("__preview__/bound_bg?id=$resolvedBgId&t=$stamp") !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }"""
         } else ""
         val profile = StPreviewDomBuilder.loadPreviewProfile(this, stamp)
-        val bodyHtml = StPreviewDomBuilder.buildBodyHtml(profile, boundBgCss = boundBgCss)
+        val bodyHtml = StPreviewDomBuilder.buildBodyHtml(profile)
 
         return """
 <!DOCTYPE html>
@@ -1229,13 +1229,13 @@ class ThemePreviewActivity : AppCompatActivity() {
 <link rel="stylesheet" href="css/st-tailwind.css">
 <link rel="stylesheet" href="css/backgrounds.css">
 <link rel="stylesheet" href="css/toggle-dependent.css">
+<link rel="stylesheet" href="css/quick-reply.css">
 <link rel="stylesheet" href="css/mobile-styles.css">
 $asyncLinks
 <style id="st-theme-vars">
 :root {
 $rootVars
 }
-${StPreviewDomBuilder.BASE_ST_OVERRIDES_CSS}
 </style>
 <style id="custom-css">
 $safeCustomCss
@@ -1244,6 +1244,7 @@ ${if (boundBgCss.isNotBlank()) "<style id=\"st-bound-bg\">$boundBgCss</style>" e
 </head>
 <body class="$bodyClassAttr">
 $bodyHtml
+  ${StPreviewDomBuilder.DOC_HEIGHT_SCRIPT}
   ${buildThemeHelperScriptBlock(linkedScripts, profile.aiNameRaw, profile.userNameRaw)}
 </body>
 </html>
