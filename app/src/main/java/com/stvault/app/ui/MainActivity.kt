@@ -2916,6 +2916,32 @@ class MainActivity : AppCompatActivity() {
     private fun showThemeActionMenu(source: SourceRecord) {
         val variants = repo.getVariantsForTheme(source.seriesKey)
         val actions = mutableListOf<SheetAction>()
+        actions.add(SheetAction("装入酒馆", "推送到 TT 酒馆，支持原版或图床修复版") {
+            pushThemeToTavern(source)
+        })
+        actions.add(SheetAction("编辑内容", "可视化调节样式与 CSS，或切换 JSON 源码") {
+            CodeEditorActivity.open(this, CodeEditorActivity.MODULE_THEME, source.id, source.name)
+        })
+        if (variants.size > 1) {
+            actions.add(SheetAction("重命名当前美化", "修改当前这一条美化的原名") {
+                showRenameDialog("重命名美化", source.name) { newName ->
+                    if (repo.renameSource(source.id, newName)) {
+                        toast("已重命名")
+                        refreshVaultList()
+                    }
+                }
+            })
+        } else {
+            actions.add(SheetAction("重命名", "修改显示名称") {
+                showRenameDialog("重命名美化", source.name) { newName ->
+                    if (repo.renameSource(source.id, newName)) {
+                        toast("已重命名")
+                        refreshVaultList()
+                    }
+                }
+            })
+        }
+        actions.add(SheetAction("设置分类", "多选 1~3 级分类") { showThemeCategoryAssignDialog(source) })
         if (variants.size > 1) {
             actions.add(SheetAction("切换变体 (${variants.size})", "在同系列配色 / 形态之间切换") {
                 val items = variants.map { v ->
@@ -2931,45 +2957,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 VaultSheets.actionList(this, title = "切换变体 (${variants.size})", actions = items)
             })
-            actions.add(SheetAction("重命名当前美化", "修改当前这一条美化的原名") {
-                showRenameDialog("重命名美化", source.name) { newName ->
-                    if (repo.renameSource(source.id, newName)) {
-                        toast("已重命名")
-                        refreshVaultList()
-                    }
-                }
-            })
-            actions.add(SheetAction("修改系列名", "统一修改整套系列的显示名称，并自动刷新变体标签") {
-                showRenameDialog("修改系列名", source.seriesName.ifBlank { source.name }) { newName ->
-                    if (repo.renameThemeSeries(source.seriesKey, newName)) {
-                        toast("系列名已更新")
-                        refreshVaultList()
-                    }
-                }
-            })
-        } else {
-            actions.add(SheetAction("重命名", "修改显示名称") {
-                showRenameDialog("重命名美化", source.name) { newName ->
-                    if (repo.renameSource(source.id, newName)) {
-                        toast("已重命名")
-                        refreshVaultList()
-                    }
-                }
-            })
         }
-        actions.add(SheetAction("修改变体标签", "例如 宽黑、窄白、夜间蓝") {
-            VaultSheets.input(
-                ctx = this,
-                title = "自定义变体标签",
-                hint = "例如：宽黑 / 日间粉",
-                initialValue = source.variantTag,
-                confirmText = "保存"
-            ) { tag ->
-                repo.updateThemeVariantTag(source.id, tag)
-                toast("变体标签已更新")
-                refreshVaultList()
-            }
-        })
         actions.add(SheetAction("归入同系列", "按名称匹配度排序，自动排除已在同系列的美化") {
             lifecycleScope.launch {
                 val others = withContext(Dispatchers.Default) {
@@ -3006,7 +2994,28 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         })
+        actions.add(SheetAction("修改变体标签", "例如 宽黑、窄白、夜间蓝") {
+            VaultSheets.input(
+                ctx = this,
+                title = "自定义变体标签",
+                hint = "例如：宽黑 / 日间粉",
+                initialValue = source.variantTag,
+                confirmText = "保存"
+            ) { tag ->
+                repo.updateThemeVariantTag(source.id, tag)
+                toast("变体标签已更新")
+                refreshVaultList()
+            }
+        })
         if (variants.size > 1) {
+            actions.add(SheetAction("修改系列名", "统一修改整套系列的显示名称，并自动刷新变体标签") {
+                showRenameDialog("修改系列名", source.seriesName.ifBlank { source.name }) { newName ->
+                    if (repo.renameThemeSeries(source.seriesKey, newName)) {
+                        toast("系列名已更新")
+                        refreshVaultList()
+                    }
+                }
+            })
             actions.add(SheetAction("移出当前系列", "将当前变体从系列中拆出，恢复为独立美化") {
                 if (repo.detachThemeFromSeries(source.id)) {
                     toast("已从系列中移出")
@@ -3014,12 +3023,6 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
-        actions.add(SheetAction("装入酒馆", "推送到 TT 酒馆，支持原版或图床修复版") {
-            pushThemeToTavern(source)
-        })
-        actions.add(SheetAction("编辑代码", "可视化调节样式与 CSS，或切换 JSON 源码") {
-            CodeEditorActivity.open(this, CodeEditorActivity.MODULE_THEME, source.id, source.name)
-        })
         val boundBgs = bgRepo.getBoundBackgrounds(source.id)
         val bgSub = when {
             boundBgs.isEmpty() -> "关联推荐背景图，支持绑定多张"
@@ -3033,7 +3036,6 @@ class MainActivity : AppCompatActivity() {
                 showBindBgToThemePicker(source)
             }
         })
-        actions.add(SheetAction("设置分类标签", "多选 1~3 级分类") { showThemeCategoryAssignDialog(source) })
         actions.add(SheetAction("删除美化", destructive = true) { confirmDeleteSource(source) })
         VaultSheets.actionList(ctx = this, title = source.name, actions = actions)
     }
@@ -3359,13 +3361,6 @@ class MainActivity : AppCompatActivity() {
                 SheetAction("编辑内容", "分段编辑设定、开场白或 JSON 源码") {
                     CodeEditorActivity.open(this, CodeEditorActivity.MODULE_CHARACTER, c.id, c.name)
                 },
-                SheetAction("缓存图床", "下载外链图片到本地缓存") {
-                    if (c.urls.isEmpty()) toast("该角色卡没有外链图床")
-                    else {
-                        VaultDownloadService.start(this, mode = "pending", concurrency = downloadConcurrency)
-                        toast("开始后台缓存图床")
-                    }
-                },
                 SheetAction("重命名", "修改角色卡显示名称") {
                     showRenameDialog("重命名角色卡", c.name) { newName ->
                         if (libRepo.renameCharacter(c.id, newName)) {
@@ -3374,9 +3369,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 },
-                SheetAction("设置分类标签", "多选 1~3 级分类") { showCharacterCategoryAssignDialog(c) },
-                SheetAction("合并为同作品版本", "与另一张角色卡归为不同版本") {
+                SheetAction("设置分类", "多选 1~3 级分类") { showCharacterCategoryAssignDialog(c) },
+                SheetAction("合并版本", "与另一张角色卡归为不同版本") {
                     showQuickMergeVersionPicker("characters", c.id, c.name)
+                },
+                SheetAction("缓存图床", "下载外链图片到本地缓存") {
+                    if (c.urls.isEmpty()) toast("该角色卡没有外链图床")
+                    else {
+                        VaultDownloadService.start(this, mode = "pending", concurrency = downloadConcurrency)
+                        toast("开始后台缓存图床")
+                    }
                 },
                 SheetAction("删除角色卡", destructive = true) { confirmDeleteCharacter(c) }
             )
@@ -3398,18 +3400,8 @@ class MainActivity : AppCompatActivity() {
                         else toast("找不到世界书文件")
                     }
                 },
-                SheetAction("编辑条目", "逐条编辑世界书条目或 JSON 源码") {
+                SheetAction("编辑内容", "逐条编辑世界书条目或 JSON 源码") {
                     CodeEditorActivity.open(this, CodeEditorActivity.MODULE_WORLDBOOK, w.id, w.name)
-                },
-                SheetAction("分类标签", "多选 1~3 级分类") {
-                    showWorldBookCategoryAssignDialog(w)
-                },
-                SheetAction("缓存图床", "下载外链图片到本地缓存") {
-                    if (w.urls.isEmpty()) toast("该世界书没有外链图床")
-                    else {
-                        VaultDownloadService.start(this, mode = "pending", concurrency = downloadConcurrency)
-                        toast("开始后台缓存图床")
-                    }
                 },
                 SheetAction("重命名", "修改世界书显示名称") {
                     showRenameDialog("重命名世界书", w.name) { newName ->
@@ -3419,8 +3411,18 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 },
-                SheetAction("合并为同作品版本", "与另一本世界书归为不同版本") {
+                SheetAction("设置分类", "多选 1~3 级分类") {
+                    showWorldBookCategoryAssignDialog(w)
+                },
+                SheetAction("合并版本", "与另一本世界书归为不同版本") {
                     showQuickMergeVersionPicker("worldbooks", w.id, w.name)
+                },
+                SheetAction("缓存图床", "下载外链图片到本地缓存") {
+                    if (w.urls.isEmpty()) toast("该世界书没有外链图床")
+                    else {
+                        VaultDownloadService.start(this, mode = "pending", concurrency = downloadConcurrency)
+                        toast("开始后台缓存图床")
+                    }
                 },
                 SheetAction("删除世界书", destructive = true) { confirmDeleteWorldBook(w) }
             )
@@ -3481,7 +3483,7 @@ class MainActivity : AppCompatActivity() {
                         else toast("找不到预设文件")
                     }
                 },
-                SheetAction("编辑提示词", "逐条编辑预设提示词或 JSON 源码") {
+                SheetAction("编辑内容", "逐条编辑预设提示词或 JSON 源码") {
                     CodeEditorActivity.open(this, CodeEditorActivity.MODULE_PRESET, p.id, p.name)
                 },
                 SheetAction("重命名", "修改预设显示名称") {
@@ -3492,7 +3494,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 },
-                SheetAction("合并为同作品版本", "与另一个预设归为同一预设的不同版本") {
+                SheetAction("合并版本", "与另一个预设归为同一预设的不同版本") {
                     showQuickMergeVersionPicker("presets", p.id, p.name)
                 },
                 SheetAction("删除预设", destructive = true) { confirmDeletePreset(p) }
@@ -3541,11 +3543,8 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
-        actions.add(SheetAction("编辑代码", "可视化编辑正则与脚本，或切换源码") {
+        actions.add(SheetAction("编辑内容", if (comp.type == "doc") "编辑或预览文档内容" else "可视化编辑正则与脚本，或切换源码") {
             CodeEditorActivity.open(this, CodeEditorActivity.MODULE_COMPONENT, comp.id, comp.name)
-        })
-        actions.add(SheetAction("设置分类标签", if (comp.categories.isNotEmpty()) comp.categories.joinToString(" · ") else "多选 1~3 级分类") {
-            showComponentCategoryAssignDialog(comp)
         })
         actions.add(SheetAction("重命名", "修改组件显示名称") {
             showRenameDialog("重命名组件", comp.name) { newName ->
@@ -3554,6 +3553,9 @@ class MainActivity : AppCompatActivity() {
                     refreshComponentsList()
                 }
             }
+        })
+        actions.add(SheetAction("设置分类", if (comp.categories.isNotEmpty()) comp.categories.joinToString(" · ") else "多选 1~3 级分类") {
+            showComponentCategoryAssignDialog(comp)
         })
         actions.add(SheetAction("关联宿主", "关联到角色卡 / 预设 / 世界书 / 美化") { showLinkComponentDialog(comp) })
         actions.add(SheetAction("导出文件", "导出组件原始文件") {
