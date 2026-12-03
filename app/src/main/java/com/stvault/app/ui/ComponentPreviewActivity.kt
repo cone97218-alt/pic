@@ -545,6 +545,19 @@ class ComponentPreviewActivity : AppCompatActivity() {
             )
         }
 
+        val prefs = getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
+        val renderMode = prefs.getString("greeting_render_mode", "plain") ?: "plain"
+        val globalThemeId = prefs.getString("greeting_theme_id", "").orEmpty()
+        val themeBundle = if (renderMode == "theme" && globalThemeId.isNotEmpty()) {
+            activeGreetingThemeId = globalThemeId
+            extractThemeBundleForGreeting(globalThemeId)
+        } else {
+            activeGreetingThemeId = ""
+            null
+        }
+        val hasBoundBg = themeBundle != null &&
+            BackgroundRepository.getInstance(this).getBoundBackground(globalThemeId) != null
+
         val bg = if (previewDark) "#18191D" else "#F4F3EF"
         val surface = if (previewDark) "#22242B" else "#FFFFFF"
         val surface2 = if (previewDark) "#2C2F38" else "#ECEBE6"
@@ -557,18 +570,48 @@ class ComponentPreviewActivity : AppCompatActivity() {
         val scriptJson = JSONObject.quote(scriptCode)
         val safeTitle = JSONObject.quote(titleText)
 
-        return """
-            <!DOCTYPE html>
-            <html lang="zh-CN">
-            <head>
-              <meta charset="UTF-8">
-              <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/fontawesome.min.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/solid.min.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/brands.min.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}style.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/st-tailwind.css" />
-              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/mobile-styles.css" />
+        val headThemeLinks = if (themeBundle != null) {
+            """
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/backgrounds.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/toggle-dependent.css" />
+              ${themeBundle.asyncLinks}
+            """.trimIndent()
+        } else ""
+
+        val stamp = System.currentTimeMillis()
+        val boundBgCss = if (hasBoundBg) {
+            """#bg1 { background-image: url("__preview__/bound_bg?t=$stamp") !important; background-size: cover !important; background-position: center !important; background-repeat: no-repeat !important; }"""
+        } else ""
+
+        val themeOrFallbackCss = if (themeBundle != null) {
+            """
+              <style id="st-theme-vars">
+                :root {
+                  ${themeBundle.rootVars}
+                }
+                html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+                #top-bar { z-index: 50; }
+                #sheld { top: 44px !important; height: calc(100vh - 44px) !important; max-height: calc(100vh - 44px) !important; }
+                #chat { flex: 1 1 auto !important; overflow-y: auto !important; padding-bottom: 24px !important; }
+                #helper-mount { margin-top: 8px; }
+                details#sandbox-log-wrap {
+                  margin: 10px 8px; background: rgba(24,24,27,0.72); border: 1px solid rgba(255,255,255,0.14);
+                  border-radius: 10px; padding: 7px 10px; font-size: 11.5px; color: #E4E4E7;
+                  backdrop-filter: blur(8px);
+                }
+                details#sandbox-log-wrap summary { cursor: pointer; user-select: none; font-weight: 600; }
+                #sandbox-console {
+                  margin-top: 6px; font-family: monospace; font-size: 11px;
+                  white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow-y: auto;
+                }
+              </style>
+              <style id="custom-css">
+                ${themeBundle.customCss}
+              </style>
+              <style>$boundBgCss</style>
+            """.trimIndent()
+        } else {
+            """
               <style>
                 :root {
                   --SmartThemeBodyColor: $textPrimary;
@@ -661,9 +704,28 @@ class ComponentPreviewActivity : AppCompatActivity() {
                   white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow-y: auto;
                 }
               </style>
+            """.trimIndent()
+        }
+        val bodyClassAttr = themeBundle?.bodyClassAttr ?: ""
+
+        return """
+            <!DOCTYPE html>
+            <html lang="zh-CN">
+            <head>
+              <meta charset="UTF-8">
+              <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/fontawesome.min.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/solid.min.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/brands.min.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}style.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/st-tailwind.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/mobile-styles.css" />
+              $headThemeLinks
+              $themeOrFallbackCss
             </head>
-            <body>
+            <body class="$bodyClassAttr">
               <div id="bg1"></div>
+              <div id="bg_custom"></div>
               <div id="top-bar">
                 <div id="top-settings-holder">
                   <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-sliders fa-fw closedIcon"></div></div></div>
