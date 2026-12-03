@@ -225,7 +225,7 @@ object PresetDetailBuilder {
                             dotColor = dot,
                             entryKey = "hs:${h.name}",
                             onPreview = {
-                                ComponentPreviewActivity.openHelper(ctx, h.name, h.content, h.rawJson)
+                                ComponentPreviewActivity.openHelper(ctx, h.name, h.content, h.rawJson, presetId = rec.id)
                             }
                         )
                     )

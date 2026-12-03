@@ -1189,6 +1189,7 @@ class MainActivity : AppCompatActivity() {
             )
             vaultSearchModeSources -> listOf(
                 "all" to "全部",
+                "has_comp" to "有配套组件",
                 "multi_version" to "多版本",
                 "installed" to "已装",
                 "not_installed" to "未装",
@@ -2052,7 +2053,7 @@ class MainActivity : AppCompatActivity() {
                 val groupVars = prefs.getBoolean("group_theme_variants", true)
                 val list = withContext(Dispatchers.Default) {
                     com.stvault.app.core.VaultQueryEngine.queryThemes(
-                        repo, q, activeSourceFilter, activeThemeCategory, groupVars, activeThemeSort
+                        repo, q, activeSourceFilter, activeThemeCategory, groupVars, activeThemeSort, libRepo
                     )
                 }
                 sourcesAdapter.submitList(list)
@@ -2077,7 +2078,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val pool = withContext(Dispatchers.Default) {
                 val rows = com.stvault.app.core.VaultQueryEngine.queryThemes(
-                    repo, q, activeSourceFilter, activeThemeCategory, false, activeThemeSort
+                    repo, q, activeSourceFilter, activeThemeCategory, false, activeThemeSort, libRepo
                 )
                 val buckets = LinkedHashMap<String, MutableList<String>>()
                 for (row in rows) {
@@ -3790,7 +3791,8 @@ class MainActivity : AppCompatActivity() {
                     this@MainActivity, comp.name, parsed[1], parsed[2], parsed[3], parsed[4]
                 )
             } else {
-                ComponentPreviewActivity.openHelper(this@MainActivity, comp.name, parsed[1], parsed[2])
+                val linkedPresetId = if (comp.linkedHostType == "preset") comp.linkedHostId else ""
+                ComponentPreviewActivity.openHelper(this@MainActivity, comp.name, parsed[1], parsed[2], presetId = linkedPresetId)
             }
         }
     }

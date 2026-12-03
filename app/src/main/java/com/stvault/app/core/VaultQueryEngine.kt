@@ -44,8 +44,28 @@ object VaultQueryEngine {
         filter: String,
         category: String,
         groupVariants: Boolean,
-        sort: String
-    ): List<SourceRowUi> = repo.searchSourceRows(query, filter, category, groupVariants, sort)
+        sort: String,
+        libRepo: ResourceLibraryRepository? = null
+    ): List<SourceRowUi> {
+        if (filter != "has_comp" || libRepo == null) {
+            return repo.searchSourceRows(query, filter, category, groupVariants, sort)
+        }
+        val linkedThemeIds = libRepo.searchComponents("", "all")
+            .asSequence()
+            .filter { it.linkedHostType == "theme" && it.linkedHostId.isNotEmpty() }
+            .map { it.linkedHostId }
+            .toHashSet()
+        if (linkedThemeIds.isEmpty()) return emptyList()
+        val linkedSeriesKeys = repo.getAllSources()
+            .asSequence()
+            .filter { it.id in linkedThemeIds && it.seriesKey.isNotEmpty() }
+            .map { it.seriesKey }
+            .toHashSet()
+        return repo.searchSourceRows(query, "all", category, groupVariants, sort).filter { row ->
+            row.source.id in linkedThemeIds ||
+                (row.source.seriesKey.isNotEmpty() && row.source.seriesKey in linkedSeriesKeys)
+        }
+    }
 
     fun queryUrls(
         repo: VaultRepository,

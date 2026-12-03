@@ -59,6 +59,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
     private var greetingIndex: Int = 0
     private var regexListJson: String = ""
     private var charId: String = ""
+    private var presetId: String = ""
     private var showingSource: Boolean = false
     private var sourcePopulated: Boolean = false
     private var previewDark: Boolean = false
@@ -95,6 +96,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
         greetingText = if (greetingItems.isNotEmpty()) greetingItems[greetingIndex].second else (payload?.greetingText ?: "")
         regexListJson = payload?.regexListJson ?: ""
         charId = payload?.charId ?: ""
+        presetId = payload?.presetId ?: ""
 
         val uiMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         previewDark = (uiMode == Configuration.UI_MODE_NIGHT_YES)
@@ -496,35 +498,462 @@ class ComponentPreviewActivity : AppCompatActivity() {
         )
     }
 
+    private fun buildHelperPresetContextJson(): String {
+        if (presetId.isBlank()) return "null"
+        return try {
+            val rec = libRepo.getPresetById(presetId) ?: return "null"
+            val f = libRepo.getPresetFile(rec)
+            if (!f.exists()) return "null"
+            val root = JSONObject(f.readText(Charsets.UTF_8))
+            val out = JSONObject()
+            out.put("name", rec.name)
+            val promptsOut = JSONArray()
+            val arr = root.optJSONArray("prompts")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONObject(i) ?: continue
+                    promptsOut.put(JSONObject().apply {
+                        put("identifier", p.optString("identifier", "p_$i"))
+                        put("name", p.optString("name", p.optString("identifier", "提示词 #${i + 1}")))
+                        put("enabled", p.optBoolean("enabled", true))
+                        put("role", p.optString("role", "system"))
+                        put("marker", p.optBoolean("marker", false))
+                        put("injection_position", p.optInt("injection_position", 0))
+                        put("injection_depth", p.optInt("injection_depth", 4))
+                        put("content", p.optString("content", "").take(2000))
+                    })
+                }
+            }
+            out.put("prompts", promptsOut)
+            root.optJSONArray("prompt_order")?.let { out.put("prompt_order", it) }
+            out.toString()
+        } catch (_: Throwable) {
+            "null"
+        }
+    }
+
     private fun buildHelperPreviewHtml(): String {
         val trimmed = scriptCode.trim()
-        val isHtml = trimmed.startsWith("<") || trimmed.contains("<div", ignoreCase = true) || trimmed.contains("<style", ignoreCase = true)
-        val bodyHtml = if (isHtml) {
-            trimmed
-        } else {
-            """
-                <div style="font-size:12.5px;color:rgba(244,244,245,0.65);margin-bottom:10px;">
-                    酒馆助手脚本已在模拟沙盒中运行（支持 jQuery / TavernHelper / toastr 模拟）。
+        val isHtml = trimmed.startsWith("<") &&
+            (trimmed.contains("<div", ignoreCase = true) || trimmed.contains("<style", ignoreCase = true) || trimmed.contains("<html", ignoreCase = true))
+        if (isHtml) {
+            return wrapInStShell(
+                bodyHtml = trimmed,
+                extraScript = "",
+                charName = titleText,
+                hasAvatar = false
+            )
+        }
+
+        val bg = if (previewDark) "#141519" else "#F4F3EF"
+        val surface = if (previewDark) "#1E2026" else "#FFFFFF"
+        val surface2 = if (previewDark) "#272A33" else "#ECEBE6"
+        val border = if (previewDark) "rgba(255,255,255,0.09)" else "rgba(24,24,27,0.10)"
+        val textPrimary = if (previewDark) "#F4F4F5" else "#18181B"
+        val textMuted = if (previewDark) "#A1A1AA" else "#71717A"
+        val presetJson = buildHelperPresetContextJson()
+        val safeScript = scriptCode.replace("</script", "<\\/script", ignoreCase = true)
+
+        return """
+            <!DOCTYPE html>
+            <html lang="zh-CN">
+            <head>
+              <meta charset="UTF-8">
+              <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+              <style>
+                * { box-sizing: border-box; }
+                html, body {
+                  margin: 0; padding: 0; width: 100%; min-height: 100vh;
+                  background: $bg; color: $textPrimary;
+                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                  font-size: 14px; line-height: 1.55;
+                }
+                #top-bar {
+                  position: sticky; top: 0; z-index: 50;
+                  background: $surface; border-bottom: 1px solid $border;
+                  padding: 6px 10px;
+                }
+                #top-settings-holder {
+                  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+                }
+                .drawer-icon {
+                  width: 28px; height: 28px; border-radius: 7px;
+                  background: $surface2; color: $textMuted;
+                  display: inline-flex; align-items: center; justify-content: center;
+                  font-size: 12px; cursor: pointer;
+                }
+                #sheld {
+                  max-width: 720px; margin: 0 auto; padding: 10px 12px 110px;
+                }
+                #chat { display: flex; flex-direction: column; gap: 10px; }
+                .mes {
+                  background: $surface; border: 1px solid $border;
+                  border-radius: 12px; padding: 10px 12px;
+                }
+                .mes .ch_name {
+                  display: flex; align-items: center; justify-content: space-between;
+                  margin-bottom: 5px; font-size: 12px; color: $textMuted;
+                }
+                .mes .name_text { font-weight: 700; color: $textPrimary; font-size: 13px; }
+                .mes .mes_text p { margin: 0 0 6px; }
+                .mes .mes_text p:last-child { margin-bottom: 0; }
+                #helper-mount { margin-top: 10px; }
+                #form_sheld {
+                  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+                  background: $surface; border-top: 1px solid $border;
+                  padding: 8px 10px;
+                }
+                #qr--bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+                .qr--button {
+                  padding: 3px 9px; border-radius: 7px; font-size: 11.5px;
+                  background: $surface2; color: $textPrimary; border: 1px solid $border;
+                }
+                #send_form { display: flex; align-items: center; gap: 8px; }
+                #nonQRFormItems { display: flex; align-items: center; gap: 8px; width: 100%; }
+                #send_textarea {
+                  flex: 1; height: 34px; border-radius: 8px; border: 1px solid $border;
+                  background: $surface2; color: $textPrimary; padding: 6px 10px;
+                  font-size: 13px; resize: none;
+                }
+                #send_but, #options_button {
+                  width: 32px; height: 32px; border-radius: 8px;
+                  background: $surface2; color: $textPrimary;
+                  display: inline-flex; align-items: center; justify-content: center;
+                  font-size: 13px; cursor: pointer;
+                }
+                details#sandbox-log-wrap {
+                  margin-top: 12px; background: $surface; border: 1px solid $border;
+                  border-radius: 10px; padding: 7px 10px; font-size: 11.5px; color: $textMuted;
+                }
+                details#sandbox-log-wrap summary { cursor: pointer; user-select: none; font-weight: 600; }
+                #sandbox-console {
+                  margin-top: 6px; font-family: monospace; font-size: 11px;
+                  white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow-y: auto;
+                }
+              </style>
+            </head>
+            <body>
+              <div id="bg1"></div>
+              <div id="top-bar">
+                <div id="top-settings-holder">
+                  <div class="drawer-icon" title="AI">⚙</div>
+                  <div class="drawer-icon" title="预设">☰</div>
+                  <div class="drawer-icon" title="扩展">✦</div>
+                  <div class="drawer-icon" title="角色">☺</div>
+                </div>
+              </div>
+              <div id="sheld">
+                <div id="chat">
+                  <div class="mes" mesid="0" ch_name="旅人" is_user="true" is_system="false">
+                    <div class="mes_block">
+                      <div class="ch_name"><span class="name_text">旅人</span><small class="timestamp">15:30</small></div>
+                      <div class="mes_text"><p>你好，先测试一下当前脚本在模拟酒馆里的运行效果。</p></div>
+                    </div>
+                  </div>
+                  <div class="mes last_mes" mesid="1" ch_name="酒馆角色" is_user="false" is_system="false">
+                    <div class="mes_block">
+                      <div class="ch_name"><span class="name_text">酒馆角色</span><small class="timestamp">15:31</small></div>
+                      <div class="mes_text">
+                        <thinking>模拟思维链段落，用于测试预设/渲染脚本效果。</thinking>
+                        <p>已进入模拟酒馆环境，顶栏、聊天区、输入栏与预设上下文均已就绪。</p>
+                      </div>
+                    </div>
+                  </div>
                 </div>
                 <div id="helper-mount"></div>
-                <div id="sandbox-console" style="margin-top:12px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.05);font-family:monospace;font-size:11.5px;color:#A1A1AA;white-space:pre-wrap;">[沙盒] 正在初始化脚本...</div>
-            """.trimIndent()
-        }
-        val execJs = if (isHtml) "" else """
-            try {
-                $scriptCode
+                <details id="sandbox-log-wrap">
+                  <summary id="sandbox-log-summary">沙盒日志</summary>
+                  <div id="sandbox-console"></div>
+                </details>
+              </div>
+              <div id="form_sheld">
+                <div id="qr--bar" class="flex-container">
+                  <div class="qr--buttons" style="display:flex;gap:6px;">
+                    <div class="qr--button menu_button">继续</div>
+                    <div class="qr--button menu_button">重生成</div>
+                  </div>
+                </div>
+                <div id="send_form">
+                  <div id="nonQRFormItems">
+                    <div id="leftSendForm"><div id="options_button">≡</div></div>
+                    <textarea id="send_textarea" placeholder="模拟酒馆输入栏..."></textarea>
+                    <div id="rightSendForm"><div id="send_but">➤</div></div>
+                  </div>
+                </div>
+              </div>
+              <script>
+              (function(){
+                var logs = [];
+                var registeredEvents = [];
+                var registeredCommands = [];
+                var listeners = {};
+                var readyCbs = [];
+                var vars = {};
+                var activePreset = $presetJson;
+                var mockMessages = [
+                  { message_id: 0, name: '旅人', is_user: true, message: '你好，先测试一下当前脚本在模拟酒馆里的运行效果。' },
+                  { message_id: 1, name: '酒馆角色', is_user: false, message: '<thinking>模拟思维链段落</thinking>\n已进入模拟酒馆环境，顶栏、聊天区、输入栏与预设上下文均已就绪。' }
+                ];
+                function updateLogView(){
+                  var el = document.getElementById('sandbox-console');
+                  var sum = document.getElementById('sandbox-log-summary');
+                  if (el) el.textContent = logs.join('\n');
+                  if (sum) {
+                    var tags = [];
+                    if (activePreset && activePreset.name) tags.push('预设: ' + activePreset.name);
+                    if (registeredEvents.length) tags.push('监听 ' + registeredEvents.length);
+                    if (registeredCommands.length) tags.push('命令 ' + registeredCommands.length);
+                    tags.push('日志 ' + logs.length);
+                    sum.textContent = '沙盒摘要 · ' + tags.join(' · ');
+                  }
+                }
+                window.__sandboxLog = function(m){
+                  logs.push(String(m || ''));
+                  updateLogView();
+                };
+                function showToast(msg){
+                  window.__sandboxLog('[toast] ' + msg);
+                  try {
+                    var box = document.getElementById('__stvault_toast');
+                    if (!box) {
+                      box = document.createElement('div');
+                      box.id = '__stvault_toast';
+                      box.style.cssText = 'position:fixed;top:48px;right:12px;z-index:99999;max-width:75vw;padding:7px 11px;border-radius:9px;background:rgba(24,24,27,0.88);color:#fff;font-size:12px;pointer-events:none;transition:opacity .25s;';
+                      document.body.appendChild(box);
+                    }
+                    box.textContent = String(msg || '');
+                    box.style.opacity = '1';
+                    clearTimeout(box.__t);
+                    box.__t = setTimeout(function(){ box.style.opacity = '0'; }, 2200);
+                  } catch(e){}
+                }
+                window.toastr = { info: showToast, success: showToast, warning: showToast, error: showToast, clear: function(){} };
+                window.tavern_events = {
+                  APP_READY: 'app_ready',
+                  CHAT_CHANGED: 'chat_id_changed',
+                  MESSAGE_RECEIVED: 'message_received',
+                  MESSAGE_SENT: 'message_sent',
+                  MESSAGE_RENDERED: 'character_message_rendered',
+                  USER_MESSAGE_RENDERED: 'user_message_rendered',
+                  SETTINGS_UPDATED: 'settings_updated',
+                  GENERATE_BEFORE_COMBINE_PROMPTS: 'generate_before_combine_prompts'
+                };
+                function getPresetObj(){
+                  return activePreset || { name: '模拟预设', prompts: [], prompt_order: [] };
+                }
+                window.TavernHelper = {
+                  eventOn: function(ev, fn){
+                    if (registeredEvents.indexOf(ev) < 0) registeredEvents.push(ev);
+                    if (typeof fn === 'function') (listeners[ev] = listeners[ev] || []).push(fn);
+                    window.__sandboxLog('[eventOn] ' + ev);
+                  },
+                  eventOnce: function(ev, fn){
+                    if (registeredEvents.indexOf(ev) < 0) registeredEvents.push(ev);
+                    if (typeof fn === 'function') (listeners[ev] = listeners[ev] || []).push(fn);
+                  },
+                  eventEmit: function(ev){
+                    var args = Array.prototype.slice.call(arguments, 1);
+                    (listeners[ev] || []).forEach(function(fn){ try { fn.apply(null, args); } catch(e){} });
+                  },
+                  eventRemoveListener: function(){},
+                  registerSlashCommand: function(name, cb){
+                    registeredCommands.push('/' + String(name || '').replace(/^\//, ''));
+                    window.__sandboxLog('[command] /' + name);
+                  },
+                  triggerSlash: function(cmd){ showToast(cmd); return Promise.resolve(''); },
+                  getVariables: function(){ return Object.assign({}, vars); },
+                  replaceVariables: function(next){ vars = Object.assign({}, next || {}); },
+                  insertOrAssignVariables: function(patch){ Object.assign(vars, patch || {}); },
+                  getChatMessages: function(){ return mockMessages.slice(); },
+                  getLastMessageId: function(){ return mockMessages.length - 1; },
+                  getPresetNames: function(){ return [getPresetObj().name]; },
+                  getPreset: function(){ return JSON.parse(JSON.stringify(getPresetObj())); },
+                  getPresetPrompts: function(){ return JSON.parse(JSON.stringify(getPresetObj().prompts || [])); },
+                  replacePreset: function(name, next){ if (next) activePreset = next; window.__sandboxLog('[replacePreset] ' + (name || '')); },
+                  updatePresetWith: function(name, updater){
+                    var cur = getPresetObj();
+                    if (typeof updater === 'function') {
+                      var res = updater(cur);
+                      if (res) activePreset = res;
+                    }
+                    window.__sandboxLog('[updatePresetWith] ' + (name || ''));
+                  },
+                  setPresetPrompt: function(id, patch){
+                    var list = getPresetObj().prompts || [];
+                    for (var i = 0; i < list.length; i++) {
+                      if (list[i].identifier === id) Object.assign(list[i], patch || {});
+                    }
+                  },
+                  generate: function(){ showToast('沙盒模式：已拦截生成调用'); return Promise.resolve(''); }
+                };
+                window.eventOn = window.TavernHelper.eventOn;
+                window.eventOnce = window.TavernHelper.eventOnce;
+                window.eventEmit = window.TavernHelper.eventEmit;
+                window.triggerSlash = window.TavernHelper.triggerSlash;
+                window.getPreset = window.TavernHelper.getPreset;
+                window.getPresetNames = window.TavernHelper.getPresetNames;
+                window.getVariables = window.TavernHelper.getVariables;
+                window.getChatMessages = window.TavernHelper.getChatMessages;
+                window.SillyTavern = {
+                  getContext: function(){
+                    return {
+                      name1: '旅人',
+                      name2: '酒馆角色',
+                      chat: mockMessages,
+                      characters: [{ name: '酒馆角色' }],
+                      eventSource: { on: window.eventOn, once: window.eventOnce, emit: window.eventEmit },
+                      event_types: window.tavern_events,
+                      chatCompletionSettings: getPresetObj(),
+                      registerSlashCommand: window.TavernHelper.registerSlashCommand
+                    };
+                  }
+                };
+                function toNodes(x){
+                  if (!x) return [];
+                  if (typeof x === 'function') { readyCbs.push(x); return []; }
+                  if (typeof x === 'string') {
+                    var t = x.trim();
+                    if (t.charAt(0) === '<') {
+                      var tmp = document.createElement('div');
+                      tmp.innerHTML = t;
+                      return Array.prototype.slice.call(tmp.childNodes);
+                    }
+                    try { return Array.prototype.slice.call(document.querySelectorAll(t)); } catch(e){ return []; }
+                  }
+                  if (x instanceof Node) return [x];
+                  if (x.length != null && typeof x !== 'string') return Array.prototype.slice.call(x);
+                  return [];
+                }
+                function wrap(els){
+                  var list = els || [];
+                  var api = {
+                    length: list.length,
+                    get: function(i){ return i == null ? list : list[i]; },
+                    each: function(fn){ list.forEach(function(el, i){ fn.call(el, i, el); }); return api; },
+                    find: function(sel){
+                      var res = [];
+                      list.forEach(function(el){ if (el.querySelectorAll) res = res.concat(Array.prototype.slice.call(el.querySelectorAll(sel))); });
+                      return wrap(res);
+                    },
+                    parent: function(){ return wrap(list.map(function(el){ return el.parentElement; }).filter(Boolean)); },
+                    children: function(){
+                      var res = [];
+                      list.forEach(function(el){ if (el.children) res = res.concat(Array.prototype.slice.call(el.children)); });
+                      return wrap(res);
+                    },
+                    closest: function(sel){ return wrap(list.map(function(el){ return el.closest ? el.closest(sel) : null; }).filter(Boolean)); },
+                    append: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('beforeend', c);
+                        else toNodes(c).forEach(function(n){ el.appendChild(n); });
+                      });
+                      return api;
+                    },
+                    prepend: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('afterbegin', c);
+                        else toNodes(c).reverse().forEach(function(n){ el.insertBefore(n, el.firstChild); });
+                      });
+                      return api;
+                    },
+                    after: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('afterend', c);
+                        else if (el.parentNode) toNodes(c).forEach(function(n){ el.parentNode.insertBefore(n, el.nextSibling); });
+                      });
+                      return api;
+                    },
+                    before: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('beforebegin', c);
+                        else if (el.parentNode) toNodes(c).forEach(function(n){ el.parentNode.insertBefore(n, el); });
+                      });
+                      return api;
+                    },
+                    appendTo: function(target){ wrap(toNodes(target)).append(list); return api; },
+                    html: function(v){
+                      if (v === undefined) return list[0] ? list[0].innerHTML : '';
+                      list.forEach(function(el){ el.innerHTML = v; }); return api;
+                    },
+                    text: function(v){
+                      if (v === undefined) return list[0] ? list[0].textContent : '';
+                      list.forEach(function(el){ el.textContent = v; }); return api;
+                    },
+                    val: function(v){
+                      if (v === undefined) return list[0] ? list[0].value : '';
+                      list.forEach(function(el){ el.value = v; }); return api;
+                    },
+                    css: function(k, v){
+                      if (typeof k === 'object') { list.forEach(function(el){ Object.assign(el.style, k); }); return api; }
+                      if (v === undefined) return list[0] ? getComputedStyle(list[0])[k] : '';
+                      list.forEach(function(el){ el.style[k] = v; }); return api;
+                    },
+                    attr: function(k, v){
+                      if (v === undefined) return list[0] && list[0].getAttribute ? list[0].getAttribute(k) : undefined;
+                      list.forEach(function(el){ if (el.setAttribute) el.setAttribute(k, v); }); return api;
+                    },
+                    prop: function(k, v){
+                      if (v === undefined) return list[0] ? list[0][k] : undefined;
+                      list.forEach(function(el){ el[k] = v; }); return api;
+                    },
+                    addClass: function(c){ list.forEach(function(el){ if (el.classList) String(c).split(/\s+/).filter(Boolean).forEach(function(x){ el.classList.add(x); }); }); return api; },
+                    removeClass: function(c){ list.forEach(function(el){ if (el.classList) String(c).split(/\s+/).filter(Boolean).forEach(function(x){ el.classList.remove(x); }); }); return api; },
+                    toggleClass: function(c){ list.forEach(function(el){ if (el.classList) String(c).split(/\s+/).filter(Boolean).forEach(function(x){ el.classList.toggle(x); }); }); return api; },
+                    hasClass: function(c){ return list[0] && list[0].classList ? list[0].classList.contains(c) : false; },
+                    show: function(){ list.forEach(function(el){ el.style.display = ''; }); return api; },
+                    hide: function(){ list.forEach(function(el){ el.style.display = 'none'; }); return api; },
+                    remove: function(){ list.forEach(function(el){ if (el.parentNode) el.parentNode.removeChild(el); }); return api; },
+                    empty: function(){ list.forEach(function(el){ el.innerHTML = ''; }); return api; },
+                    on: function(ev, selOrFn, fn){
+                      var cb = typeof selOrFn === 'function' ? selOrFn : fn;
+                      var sel = typeof selOrFn === 'string' ? selOrFn : null;
+                      if (!cb) return api;
+                      String(ev).split(/\s+/).forEach(function(eName){
+                        var base = eName.split('.')[0];
+                        list.forEach(function(el){
+                          el.addEventListener(base, function(e){
+                            if (!sel) return cb.call(el, e);
+                            var m = e.target && e.target.closest ? e.target.closest(sel) : null;
+                            if (m && el.contains(m)) cb.call(m, e);
+                          });
+                        });
+                      });
+                      return api;
+                    },
+                    off: function(){ return api; },
+                    click: function(fn){ return fn ? api.on('click', fn) : (list.forEach(function(el){ if (el.click) el.click(); }), api); },
+                    ready: function(fn){ if (typeof fn === 'function') readyCbs.push(fn); return api; }
+                  };
+                  list.forEach(function(el, i){ api[i] = el; });
+                  return api;
+                }
+                window.jQuery = window.$ = function(x){ return wrap(toNodes(x)); };
+                window.jQuery.fn = {};
+                window.__stvaultRunReady = function(){
+                  while (readyCbs.length) {
+                    var fn = readyCbs.shift();
+                    try { fn(window.jQuery); } catch(e) { window.__sandboxLog('[ready异常] ' + e); }
+                  }
+                  try { window.eventEmit('app_ready'); } catch(e){}
+                  try { window.eventEmit('chat_id_changed'); } catch(e){}
+                  try { window.eventEmit('character_message_rendered', 1); } catch(e){}
+                };
+              })();
+              </script>
+              <script>
+              try {
+                (function(){
+                  $safeScript
+                })();
                 window.__sandboxLog('脚本加载完成');
-            } catch (err) {
+              } catch (err) {
                 window.__sandboxLog('运行异常: ' + (err && err.message ? err.message : err));
-            }
+              }
+              if (window.__stvaultRunReady) setTimeout(window.__stvaultRunReady, 30);
+              </script>
+            </body>
+            </html>
         """.trimIndent()
-
-        return wrapInStShell(
-            bodyHtml = bodyHtml,
-            extraScript = execJs,
-            charName = titleText,
-            hasAvatar = false
-        )
     }
 
     private fun buildGreetingRenderHtml(): String {
@@ -1081,7 +1510,8 @@ ${theme.customCss}
         val greetingItems: List<Pair<String, String>> = emptyList(),
         val greetingIndex: Int = 0,
         val regexListJson: String = "",
-        val charId: String = ""
+        val charId: String = "",
+        val presetId: String = ""
     )
 
     companion object {
@@ -1123,13 +1553,15 @@ ${theme.customCss}
             ctx: Context,
             title: String,
             scriptCode: String,
-            rawSource: String = ""
+            rawSource: String = "",
+            presetId: String = ""
         ) {
             pendingPayload = PreviewPayload(
                 mode = MODE_HELPER,
                 title = title,
                 scriptCode = scriptCode,
-                rawSource = rawSource
+                rawSource = rawSource,
+                presetId = presetId
             )
             ctx.startActivity(Intent(ctx, ComponentPreviewActivity::class.java).apply {
                 putExtra(EXTRA_MODE, MODE_HELPER)
