@@ -783,7 +783,34 @@ class ThemePreviewActivity : AppCompatActivity() {
               window.eventOn = window.eventOn || window.TavernHelper.eventOn;
               window.eventOnce = window.eventOnce || window.TavernHelper.eventOnce;
               window.eventEmit = window.eventEmit || window.TavernHelper.eventEmit;
+              window.eventMakeLast = window.eventMakeLast || window.TavernHelper.eventOn;
+              window.eventMakeFirst = window.eventMakeFirst || window.TavernHelper.eventOn;
+              window.eventRemoveListener = window.eventRemoveListener || function(){};
+              window.eventClearEvent = window.eventClearEvent || function(){};
+              window.eventClearListener = window.eventClearListener || function(){};
+              window.eventClearAll = window.eventClearAll || function(){};
               window.triggerSlash = window.triggerSlash || window.TavernHelper.triggerSlash;
+              window.errorCatched = window.errorCatched || function(fn){
+                if (typeof fn !== 'function') return fn;
+                return function(){
+                  try {
+                    var res = fn.apply(this, arguments);
+                    if (res && typeof res.catch === 'function') return res.catch(function(e){ console.warn('[STVault errorCatched]', e); });
+                    return res;
+                  } catch(e) { console.warn('[STVault errorCatched]', e); }
+                };
+              };
+              window.initializeGlobal = window.initializeGlobal || function(n, v){ window[n] = v; return v; };
+              window.waitGlobalInitialized = window.waitGlobalInitialized || function(n){ return Promise.resolve(window[n]); };
+              window.getScriptId = window.getScriptId || function(){ return 'stvault_theme_script'; };
+              window.getScriptName = window.getScriptName || function(){ return 'theme_helper'; };
+              window.getIframeName = window.getIframeName || function(){ return 'stvault_theme_iframe'; };
+              window.injectPrompts = window.injectPrompts || function(){};
+              window.uninjectPrompts = window.uninjectPrompts || function(){};
+              window.reloadIframe = window.reloadIframe || function(){};
+              window.TavernHelper.errorCatched = window.errorCatched;
+              window.TavernHelper.initializeGlobal = window.initializeGlobal;
+              window.TavernHelper.waitGlobalInitialized = window.waitGlobalInitialized;
               window.appendInexistentScriptButtons = window.appendInexistentScriptButtons || window.TavernHelper.appendInexistentScriptButtons;
               window.replaceScriptButtons = window.replaceScriptButtons || window.TavernHelper.replaceScriptButtons;
               window._ = window._ || {

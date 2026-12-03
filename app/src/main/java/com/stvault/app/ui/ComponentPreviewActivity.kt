@@ -545,14 +545,17 @@ class ComponentPreviewActivity : AppCompatActivity() {
             )
         }
 
-        val bg = if (previewDark) "#141519" else "#F4F3EF"
-        val surface = if (previewDark) "#1E2026" else "#FFFFFF"
-        val surface2 = if (previewDark) "#272A33" else "#ECEBE6"
-        val border = if (previewDark) "rgba(255,255,255,0.09)" else "rgba(24,24,27,0.10)"
+        val bg = if (previewDark) "#18191D" else "#F4F3EF"
+        val surface = if (previewDark) "#22242B" else "#FFFFFF"
+        val surface2 = if (previewDark) "#2C2F38" else "#ECEBE6"
+        val border = if (previewDark) "rgba(255,255,255,0.12)" else "rgba(24,24,27,0.12)"
         val textPrimary = if (previewDark) "#F4F4F5" else "#18181B"
         val textMuted = if (previewDark) "#A1A1AA" else "#71717A"
+        val blurTint = if (previewDark) "rgba(28, 30, 36, 0.92)" else "rgba(255, 255, 255, 0.94)"
+        val chatTint = if (previewDark) "rgba(20, 21, 26, 0.88)" else "rgba(244, 243, 239, 0.92)"
         val presetJson = buildHelperPresetContextJson()
         val scriptJson = JSONObject.quote(scriptCode)
+        val safeTitle = JSONObject.quote(titleText)
 
         return """
             <!DOCTYPE html>
@@ -563,66 +566,90 @@ class ComponentPreviewActivity : AppCompatActivity() {
               <link rel="stylesheet" href="${LOCAL_ORIGIN}css/fontawesome.min.css" />
               <link rel="stylesheet" href="${LOCAL_ORIGIN}css/solid.min.css" />
               <link rel="stylesheet" href="${LOCAL_ORIGIN}css/brands.min.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}style.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/st-tailwind.css" />
+              <link rel="stylesheet" href="${LOCAL_ORIGIN}css/mobile-styles.css" />
               <style>
-                * { box-sizing: border-box; }
-                html, body {
-                  margin: 0; padding: 0; width: 100%; min-height: 100vh;
-                  background: $bg; color: $textPrimary;
-                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                  font-size: 14px; line-height: 1.55;
+                :root {
+                  --SmartThemeBodyColor: $textPrimary;
+                  --SmartThemeEmColor: $textMuted;
+                  --SmartThemeQuoteColor: $textPrimary;
+                  --SmartThemeUnderlineColor: $textPrimary;
+                  --SmartThemeBlurTintColor: $blurTint;
+                  --SmartThemeChatTintColor: $chatTint;
+                  --SmartThemeUserMesBlurTintColor: $surface;
+                  --SmartThemeBotMesBlurTintColor: $surface;
+                  --SmartThemeBorderColor: $border;
+                  --SmartThemeShadowColor: rgba(0,0,0,0.22);
+                  --mainFontSize: 14px;
                 }
+                html, body {
+                  margin: 0 !important; padding: 0 !important;
+                  width: 100% !important; min-height: 100vh !important;
+                  background: $bg !important; color: $textPrimary !important;
+                  overflow-x: hidden !important; overflow-y: auto !important;
+                }
+                #bg1 { display: none !important; }
                 #top-bar {
-                  position: sticky; top: 0; z-index: 50;
-                  background: $surface; border-bottom: 1px solid $border;
-                  padding: 6px 10px;
+                  position: sticky !important; top: 0 !important; z-index: 50 !important;
+                  width: 100% !important; background: $surface !important;
+                  border-bottom: 1px solid $border !important;
+                  padding: 6px 10px !important; height: auto !important;
                 }
                 #top-settings-holder {
-                  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-                }
-                .drawer-icon {
-                  width: 28px; height: 28px; border-radius: 7px;
-                  background: $surface2; color: $textMuted;
-                  display: inline-flex; align-items: center; justify-content: center;
-                  font-size: 12px; cursor: pointer;
+                  display: flex !important; align-items: center !important;
+                  gap: 10px !important; flex-wrap: wrap !important; width: 100% !important;
                 }
                 #sheld {
-                  max-width: 720px; margin: 0 auto; padding: 10px 12px 110px;
+                  position: relative !important; top: 0 !important; left: 0 !important;
+                  transform: none !important; width: 100% !important; max-width: 760px !important;
+                  height: auto !important; min-height: calc(100vh - 44px) !important;
+                  margin: 0 auto !important; padding: 10px 12px 120px !important;
+                  background: transparent !important; border: none !important;
                 }
-                #chat { display: flex; flex-direction: column; gap: 10px; }
+                #chat {
+                  position: relative !important; height: auto !important; max-height: none !important;
+                  overflow: visible !important; display: flex !important;
+                  flex-direction: column !important; gap: 8px !important;
+                  background: transparent !important; border: none !important; padding: 0 !important;
+                }
                 .mes {
-                  background: $surface; border: 1px solid $border;
-                  border-radius: 12px; padding: 10px 12px;
+                  background: $surface !important; border: 1px solid $border !important;
+                  border-radius: 12px !important; padding: 10px 12px !important;
+                  color: $textPrimary !important;
                 }
-                .mes .ch_name {
-                  display: flex; align-items: center; justify-content: space-between;
-                  margin-bottom: 5px; font-size: 12px; color: $textMuted;
-                }
-                .mes .name_text { font-weight: 700; color: $textPrimary; font-size: 13px; }
-                .mes .mes_text p { margin: 0 0 6px; }
-                .mes .mes_text p:last-child { margin-bottom: 0; }
+                .mes .name_text { color: $textPrimary !important; font-weight: 700 !important; }
+                .mes .timestamp { color: $textMuted !important; }
+                .mes .mes_text { color: $textPrimary !important; }
                 #helper-mount { margin-top: 10px; }
                 #form_sheld {
-                  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
-                  background: $surface; border-top: 1px solid $border;
-                  padding: 8px 10px;
+                  position: fixed !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
+                  z-index: 40 !important; width: 100% !important;
+                  background: $surface !important; border-top: 1px solid $border !important;
+                  padding: 8px 10px !important;
                 }
-                #qr--bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+                #qr--bar { display: flex !important; gap: 6px !important; flex-wrap: wrap !important; margin-bottom: 6px !important; }
+                #qr--bar .qr--buttons { display: flex !important; gap: 6px !important; flex-wrap: wrap !important; }
                 .qr--button {
-                  padding: 3px 9px; border-radius: 7px; font-size: 11.5px;
-                  background: $surface2; color: $textPrimary; border: 1px solid $border;
+                  padding: 4px 10px !important; border-radius: 7px !important; font-size: 12px !important;
+                  background: $surface2 !important; color: $textPrimary !important; border: 1px solid $border !important;
                 }
-                #send_form { display: flex; align-items: center; gap: 8px; }
-                #nonQRFormItems { display: flex; align-items: center; gap: 8px; width: 100%; }
+                #send_form {
+                  display: flex !important; align-items: center !important;
+                  background: transparent !important; border: none !important; padding: 0 !important;
+                }
+                #nonQRFormItems { display: flex !important; align-items: center !important; gap: 8px !important; width: 100% !important; }
                 #send_textarea {
-                  flex: 1; height: 34px; border-radius: 8px; border: 1px solid $border;
-                  background: $surface2; color: $textPrimary; padding: 6px 10px;
-                  font-size: 13px; resize: none;
+                  flex: 1 !important; height: 34px !important; min-height: 34px !important;
+                  border-radius: 8px !important; border: 1px solid $border !important;
+                  background: $surface2 !important; color: $textPrimary !important;
+                  padding: 6px 10px !important; font-size: 13px !important; resize: none !important;
                 }
                 #send_but, #options_button {
-                  width: 32px; height: 32px; border-radius: 8px;
-                  background: $surface2; color: $textPrimary;
-                  display: inline-flex; align-items: center; justify-content: center;
-                  font-size: 13px; cursor: pointer;
+                  width: 32px !important; height: 32px !important; border-radius: 8px !important;
+                  background: $surface2 !important; color: $textPrimary !important;
+                  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+                  cursor: pointer !important;
                 }
                 details#sandbox-log-wrap {
                   margin-top: 12px; background: $surface; border: 1px solid $border;
@@ -639,23 +666,28 @@ class ComponentPreviewActivity : AppCompatActivity() {
               <div id="bg1"></div>
               <div id="top-bar">
                 <div id="top-settings-holder">
-                  <div class="drawer-icon" title="AI">⚙</div>
-                  <div class="drawer-icon" title="预设">☰</div>
-                  <div class="drawer-icon" title="扩展">✦</div>
-                  <div class="drawer-icon" title="角色">☺</div>
+                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-sliders fa-fw closedIcon"></div></div></div>
+                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-plug fa-fw closedIcon"></div></div></div>
+                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-cubes fa-fw closedIcon"></div></div></div>
+                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-book-atlas fa-fw closedIcon"></div></div></div>
+                  <div class="drawer"><div class="drawer-toggle"><div class="drawer-icon fa-solid fa-address-card fa-fw closedIcon"></div></div></div>
                 </div>
               </div>
               <div id="sheld">
                 <div id="chat">
                   <div class="mes" mesid="0" ch_name="旅人" is_user="true" is_system="false">
                     <div class="mes_block">
-                      <div class="ch_name"><span class="name_text">旅人</span><small class="timestamp">15:30</small></div>
+                      <div class="ch_name flex-container justifySpaceBetween">
+                        <span class="name_text">旅人</span><small class="timestamp">15:30</small>
+                      </div>
                       <div class="mes_text"><p>你好，先测试一下当前脚本在模拟酒馆里的运行效果。</p></div>
                     </div>
                   </div>
                   <div class="mes last_mes" mesid="1" ch_name="酒馆角色" is_user="false" is_system="false">
                     <div class="mes_block">
-                      <div class="ch_name"><span class="name_text">酒馆角色</span><small class="timestamp">15:31</small></div>
+                      <div class="ch_name flex-container justifySpaceBetween">
+                        <span class="name_text">酒馆角色</span><small class="timestamp">15:31</small>
+                      </div>
                       <div class="mes_text">
                         <thinking>模拟思维链段落，用于测试预设/渲染脚本效果。</thinking>
                         <p>已进入模拟酒馆环境，顶栏、聊天区、输入栏与预设上下文均已就绪。</p>
@@ -665,22 +697,22 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 </div>
                 <div id="helper-mount"></div>
                 <details id="sandbox-log-wrap">
-                  <summary id="sandbox-log-summary">沙盒日志</summary>
+                  <summary id="sandbox-log-summary">沙盒摘要</summary>
                   <div id="sandbox-console"></div>
                 </details>
               </div>
               <div id="form_sheld">
                 <div id="qr--bar" class="flex-container">
-                  <div class="qr--buttons" style="display:flex;gap:6px;">
+                  <div class="qr--buttons">
                     <div class="qr--button menu_button">继续</div>
                     <div class="qr--button menu_button">重生成</div>
                   </div>
                 </div>
                 <div id="send_form">
                   <div id="nonQRFormItems">
-                    <div id="leftSendForm"><div id="options_button">≡</div></div>
-                    <textarea id="send_textarea" placeholder="模拟酒馆输入栏..."></textarea>
-                    <div id="rightSendForm"><div id="send_but">➤</div></div>
+                    <div id="leftSendForm"><div id="options_button" class="fa-solid fa-bars interactable"></div></div>
+                    <textarea id="send_textarea" name="text" class="mdHotkeys" placeholder="模拟酒馆输入栏..."></textarea>
+                    <div id="rightSendForm"><div id="send_but" class="fa-solid fa-paper-plane interactable"></div></div>
                   </div>
                 </div>
               </div>
@@ -863,7 +895,49 @@ class ComponentPreviewActivity : AppCompatActivity() {
                 window.eventOn = window.TavernHelper.eventOn;
                 window.eventOnce = window.TavernHelper.eventOnce;
                 window.eventEmit = window.TavernHelper.eventEmit;
+                window.eventMakeLast = window.TavernHelper.eventOn;
+                window.eventMakeFirst = window.TavernHelper.eventOn;
+                window.eventRemoveListener = window.TavernHelper.eventRemoveListener;
+                window.eventClearEvent = function(){};
+                window.eventClearListener = function(){};
+                window.eventClearAll = function(){};
                 window.triggerSlash = window.TavernHelper.triggerSlash;
+                window.errorCatched = function(fn){
+                  if (typeof fn !== 'function') return fn;
+                  return function(){
+                    try {
+                      var res = fn.apply(this, arguments);
+                      if (res && typeof res.catch === 'function') {
+                        return res.catch(function(e){ window.__sandboxErr((e && e.message) ? e.message : String(e)); });
+                      }
+                      return res;
+                    } catch(e) {
+                      window.__sandboxErr((e && e.message) ? e.message : String(e));
+                    }
+                  };
+                };
+                window.initializeGlobal = function(name, val){ window[name] = val; return val; };
+                window.waitGlobalInitialized = function(name){ return Promise.resolve(window[name]); };
+                window.getScriptId = function(){ return 'stvault_preview_script'; };
+                window.getScriptName = function(){ return $safeTitle; };
+                window.getIframeName = function(){ return 'stvault_preview_iframe'; };
+                window.getLoadedPresetName = function(){ return getPresetObj().name; };
+                window.updateVariablesWith = function(updater){ if (typeof updater === 'function') { var r = updater(vars); if (r) vars = r; } return vars; };
+                window.getAllVariables = function(){ return Object.assign({}, globalVars, vars); };
+                window.injectPrompts = function(){};
+                window.uninjectPrompts = function(){};
+                window.reloadIframe = function(){};
+                window.TavernHelper.errorCatched = window.errorCatched;
+                window.TavernHelper.initializeGlobal = window.initializeGlobal;
+                window.TavernHelper.waitGlobalInitialized = window.waitGlobalInitialized;
+                window.TavernHelper.getScriptId = window.getScriptId;
+                window.TavernHelper.getScriptName = window.getScriptName;
+                window.TavernHelper.getLoadedPresetName = window.getLoadedPresetName;
+                window.TavernHelper.updateVariablesWith = window.updateVariablesWith;
+                window.TavernHelper.eventMakeLast = window.eventMakeLast;
+                window.TavernHelper.eventMakeFirst = window.eventMakeFirst;
+                window.TavernHelper.injectPrompts = window.injectPrompts;
+                window.TavernHelper.uninjectPrompts = window.uninjectPrompts;
                 window.getPreset = window.TavernHelper.getPreset;
                 window.getPresetNames = window.TavernHelper.getPresetNames;
                 window.getVariables = window.TavernHelper.getVariables;
