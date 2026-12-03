@@ -1185,10 +1185,9 @@ class CodeEditorActivity : AppCompatActivity() {
                 }
             }
         }
-        VaultSheets.actions(
+        VaultSheets.actionList(
             ctx = this,
             title = "重新归类到其他模块",
-            subtitle = "用于修正偶发自动识别错误",
             actions = actions
         )
     }
