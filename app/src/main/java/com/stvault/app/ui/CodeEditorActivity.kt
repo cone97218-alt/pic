@@ -175,11 +175,14 @@ class CodeEditorActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
+                filterJob?.cancel()
                 if (isTextSearchMode()) {
-                    recomputeMatches()
+                    filterJob = lifecycleScope.launch {
+                        delay(180)
+                        recomputeMatches(jump = false)
+                    }
                 } else {
                     val q = s?.toString()?.trim().orEmpty()
-                    filterJob?.cancel()
                     filterJob = lifecycleScope.launch {
                         delay(350)
                         flushVisualEdits()
@@ -188,6 +191,14 @@ class CodeEditorActivity : AppCompatActivity() {
                 }
             }
         })
+        binding.etEditorFind.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                if (isTextSearchMode()) {
+                    recomputeMatches(jump = true)
+                }
+                true
+            } else false
+        }
         binding.btnFindPrev.setOnClickListener { if (isTextSearchMode()) jumpMatch(-1) }
         binding.btnFindNext.setOnClickListener { if (isTextSearchMode()) jumpMatch(1) }
 
@@ -1331,10 +1342,12 @@ class CodeEditorActivity : AppCompatActivity() {
 
     private fun getSearchTargetEditText(): EditText? {
         if (showingRawMode) return binding.etCodeContent
-        return activeMdEdit?.takeIf { it.isAttachedToWindow && it.isShown } ?: findActiveMultiEditText()
+        return activeMdEdit?.takeIf { it.isAttachedToWindow && it.isShown }
+            ?: findActiveMultiEditText()
+            ?: findFirstMultiEditInVisual()
     }
 
-    private fun recomputeMatches() {
+    private fun recomputeMatches(jump: Boolean = false) {
         val query = binding.etEditorFind.text?.toString().orEmpty()
         val target = getSearchTargetEditText()
         val text = target?.text?.toString().orEmpty()
@@ -1351,12 +1364,21 @@ class CodeEditorActivity : AppCompatActivity() {
             idx = text.indexOf(query, idx + query.length.coerceAtLeast(1), ignoreCase = true)
         }
         matchIndices = list
-        currentMatchPos = 0
-        if (list.isEmpty()) binding.tvFindCount.text = "0/0" else focusMatch(0)
+        if (list.isEmpty()) {
+            currentMatchPos = 0
+            binding.tvFindCount.text = "0/0"
+            return
+        }
+        currentMatchPos = currentMatchPos.coerceIn(0, list.lastIndex)
+        binding.tvFindCount.text = "${currentMatchPos + 1}/${list.size}"
+        if (jump) focusMatch(currentMatchPos)
     }
 
     private fun jumpMatch(delta: Int) {
-        if (matchIndices.isEmpty()) return
+        if (matchIndices.isEmpty()) {
+            recomputeMatches(jump = true)
+            return
+        }
         focusMatch((currentMatchPos + delta + matchIndices.size) % matchIndices.size)
     }
 
@@ -1375,7 +1397,12 @@ class CodeEditorActivity : AppCompatActivity() {
     private fun replaceCurrentMatch() {
         val target = getSearchTargetEditText() ?: return
         val query = binding.etEditorFind.text?.toString().orEmpty()
-        if (query.isEmpty() || matchIndices.isEmpty()) return
+        if (query.isEmpty()) return
+        if (matchIndices.isEmpty()) recomputeMatches(jump = false)
+        if (matchIndices.isEmpty()) {
+            toast("未找到匹配项")
+            return
+        }
         val replacement = binding.etEditorReplace.text?.toString().orEmpty()
         val ed = target.text ?: return
         val pos = currentMatchPos.coerceIn(0, matchIndices.lastIndex)
@@ -1384,7 +1411,7 @@ class CodeEditorActivity : AppCompatActivity() {
         if (start < 0 || start >= end) return
         MarkdownEditorSupport.getController(target)?.history?.forceCheckpoint()
         ed.replace(start, end, replacement)
-        recomputeMatches()
+        recomputeMatches(jump = false)
     }
 
     private fun replaceAllMatches() {
