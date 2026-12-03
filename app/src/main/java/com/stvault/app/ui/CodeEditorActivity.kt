@@ -115,13 +115,16 @@ class CodeEditorActivity : AppCompatActivity() {
         binding.btnEditorPreview.setOnClickListener { toggleMdPreviewMode() }
         binding.btnEditorModeToggle.setOnClickListener { toggleVisualRawMode() }
         binding.btnEditorSearchToggle.setOnClickListener {
+            if (showingMdPreview) toggleMdPreviewMode()
             val show = binding.layoutEditorFind.visibility != View.VISIBLE
             binding.layoutEditorFind.visibility = if (show) View.VISIBLE else View.GONE
             if (show) {
+                updateFindBarMode()
                 binding.etEditorFind.requestFocus()
-                if (isTextSearchMode()) recomputeMatches()
+                if (isTextSearchMode()) recomputeMatches(jump = false)
             } else {
                 binding.layoutEditorReplace.visibility = View.GONE
+                binding.btnToggleReplace.setTextColor(col(R.color.text_muted))
             }
         }
         binding.btnToggleReplace.setOnClickListener {
@@ -328,12 +331,29 @@ class CodeEditorActivity : AppCompatActivity() {
         return search(binding.containerVisualSections)
     }
 
+    private fun updateFindBarMode() {
+        val textMode = isTextSearchMode()
+        binding.etEditorFind.hint = if (textMode) "查找内容..." else "筛选条目名称或内容..."
+        val vis = if (textMode) View.VISIBLE else View.GONE
+        binding.tvFindCount.visibility = vis
+        binding.btnFindPrev.visibility = vis
+        binding.btnFindNext.visibility = vis
+        binding.btnToggleReplace.visibility = vis
+        if (!textMode) {
+            binding.layoutEditorReplace.visibility = View.GONE
+            binding.btnToggleReplace.setTextColor(col(R.color.text_muted))
+        }
+    }
+
     private fun toggleMdPreviewMode() {
         if (!showingMdPreview) {
             val targetEt = activeMdEdit ?: findActiveMultiEditText() ?: findFirstMultiEditInVisual()
             val text = targetEt?.text?.toString() ?: plainText
             hideKeyboard()
             binding.layoutMdToolbar.visibility = View.GONE
+            binding.layoutEditorFind.visibility = View.GONE
+            binding.layoutEditorReplace.visibility = View.GONE
+            binding.btnToggleReplace.setTextColor(col(R.color.text_muted))
             MarkdownEditorSupport.renderPreview(this, binding.containerMdPreview, text)
             showingMdPreview = true
             binding.scrollVisualEditor.visibility = View.GONE
@@ -362,6 +382,7 @@ class CodeEditorActivity : AppCompatActivity() {
     private fun setupMdToolbar() {
         binding.btnMdUndo.setOnClickListener { v ->
             val et = activeMdEdit ?: return@setOnClickListener
+            if (!et.hasFocus()) et.requestFocus()
             if (MarkdownEditorSupport.getController(et)?.history?.undo() == true) {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
@@ -369,6 +390,7 @@ class CodeEditorActivity : AppCompatActivity() {
         }
         binding.btnMdRedo.setOnClickListener { v ->
             val et = activeMdEdit ?: return@setOnClickListener
+            if (!et.hasFocus()) et.requestFocus()
             if (MarkdownEditorSupport.getController(et)?.history?.redo() == true) {
                 v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
@@ -446,6 +468,7 @@ class CodeEditorActivity : AppCompatActivity() {
                 isFocusable = false
                 setOnClickListener { v ->
                     val et = activeMdEdit ?: return@setOnClickListener
+                    if (!et.hasFocus()) et.requestFocus()
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     btn.action(et)
                     updateMdToolbarHistoryState()
@@ -496,6 +519,8 @@ class CodeEditorActivity : AppCompatActivity() {
                 binding.scrollRawEditor.visibility = View.VISIBLE
                 binding.btnEditorModeToggle.text = "分段"
                 binding.btnEditorFormat.visibility = View.VISIBLE
+                updateFindBarMode()
+                if (binding.layoutEditorFind.visibility == View.VISIBLE) recomputeMatches(jump = false)
                 updateMetaBar()
             }
         } else {
@@ -520,6 +545,7 @@ class CodeEditorActivity : AppCompatActivity() {
                 binding.scrollVisualEditor.visibility = View.VISIBLE
                 binding.btnEditorModeToggle.text = "源码"
                 binding.btnEditorFormat.visibility = View.GONE
+                updateFindBarMode()
                 buildVisualSections(binding.etEditorFind.text?.toString()?.trim().orEmpty())
                 updateMetaBar()
             }
@@ -1250,6 +1276,8 @@ class CodeEditorActivity : AppCompatActivity() {
 
         fun primaryMultiEdit(): EditText? = built.lastOrNull { !it.first.single }?.second
         fun primaryMdEdit(): EditText? = built.lastOrNull { !it.first.single && !it.first.mono }?.second
+        val isSinglePageEditor = itemType.isNotEmpty() || isDocComponent
+        var isExpanded = false
 
         btnInPreview.setOnClickListener {
             val mdEt = primaryMdEdit() ?: return@setOnClickListener
@@ -1267,6 +1295,7 @@ class CodeEditorActivity : AppCompatActivity() {
                 body.visibility = View.VISIBLE
                 btnInPreview.text = "◉"
                 btnInPreview.setTextColor(col(R.color.text_muted))
+                setActiveMdEdit(mdEt)
             }
         }
 
@@ -1278,31 +1307,39 @@ class CodeEditorActivity : AppCompatActivity() {
         }
 
         fun setExpanded(show: Boolean) {
+            isExpanded = show
             if (show) inflateBody()
-            if (!show && cardPreviewing) {
-                cardPreviewing = false
-                inlinePreviewBox.visibility = View.GONE
-                btnInPreview.text = "◉"
-                btnInPreview.setTextColor(col(R.color.text_muted))
+            if (!show) {
+                if (cardPreviewing) {
+                    cardPreviewing = false
+                    inlinePreviewBox.visibility = View.GONE
+                    btnInPreview.text = "◉"
+                    btnInPreview.setTextColor(col(R.color.text_muted))
+                }
+                if (activeMdEdit != null && built.any { it.second === activeMdEdit }) {
+                    setActiveMdEdit(null)
+                }
             }
             body.visibility = if (show && !cardPreviewing) View.VISIBLE else View.GONE
             tvPreview?.visibility = if (show) View.GONE else View.VISIBLE
-            tvToggle.text = if (show) "收起 ▴" else "编辑 ▾"
+            tvToggle.text = if (isSinglePageEditor) "" else if (show) "收起 ▴" else "编辑 ▾"
             val hasMulti = show && primaryMultiEdit() != null
             val hasMd = show && primaryMdEdit() != null && binding.btnEditorPreview.visibility != View.VISIBLE
             btnInPreview.visibility = if (hasMd) View.VISIBLE else View.GONE
-            btnInTop.visibility = if (hasMulti) View.VISIBLE else View.GONE
-            btnInBottom.visibility = if (hasMulti) View.VISIBLE else View.GONE
-            if (hasMulti && (itemType.isNotEmpty() || isDocComponent)) {
+            btnInTop.visibility = if (hasMulti && !isSinglePageEditor) View.VISIBLE else View.GONE
+            btnInBottom.visibility = if (hasMulti && !isSinglePageEditor) View.VISIBLE else View.GONE
+            if (hasMulti && isSinglePageEditor) {
                 lastFocusedMultiEdit = primaryMultiEdit()
                 primaryMdEdit()?.let { mdEt ->
                     mdEt.post { setActiveMdEdit(mdEt) }
                 }
             }
         }
-        header.setOnClickListener { setExpanded(body.visibility != View.VISIBLE) }
-        tvPreview?.setOnClickListener { setExpanded(true) }
-        setExpanded(expanded)
+        if (!isSinglePageEditor) {
+            header.setOnClickListener { setExpanded(!isExpanded) }
+            tvPreview?.setOnClickListener { setExpanded(true) }
+        }
+        setExpanded(if (isSinglePageEditor) true else expanded)
 
         visualCommitCallbacks.add {
             for ((fld, et) in built) {
@@ -1382,6 +1419,22 @@ class CodeEditorActivity : AppCompatActivity() {
         focusMatch((currentMatchPos + delta + matchIndices.size) % matchIndices.size)
     }
 
+    private fun scrollMatchIntoView(target: EditText, offset: Int) {
+        target.post {
+            val layout = target.layout ?: return@post
+            val safeOffset = offset.coerceIn(0, target.text?.length ?: 0)
+            val line = layout.getLineForOffset(safeOffset)
+            val lineY = layout.getLineTop(line)
+            val sv = if (showingRawMode) binding.scrollRawEditor else binding.scrollVisualEditor
+            val loc = IntArray(2)
+            val svLoc = IntArray(2)
+            target.getLocationInWindow(loc)
+            sv.getLocationInWindow(svLoc)
+            val relativeTop = (loc[1] - svLoc[1]) + sv.scrollY + target.totalPaddingTop + lineY
+            sv.smoothScrollTo(0, (relativeTop - dp(80)).coerceAtLeast(0))
+        }
+    }
+
     private fun focusMatch(pos: Int) {
         val target = getSearchTargetEditText() ?: return
         if (matchIndices.isEmpty()) return
@@ -1392,6 +1445,7 @@ class CodeEditorActivity : AppCompatActivity() {
         target.requestFocus()
         val maxLen = target.text?.length ?: 0
         target.setSelection(start.coerceIn(0, maxLen), (start + len).coerceIn(0, maxLen))
+        scrollMatchIntoView(target, start)
     }
 
     private fun replaceCurrentMatch() {
@@ -1412,6 +1466,9 @@ class CodeEditorActivity : AppCompatActivity() {
         MarkdownEditorSupport.getController(target)?.history?.forceCheckpoint()
         ed.replace(start, end, replacement)
         recomputeMatches(jump = false)
+        if (matchIndices.isNotEmpty()) {
+            scrollMatchIntoView(target, matchIndices[currentMatchPos])
+        }
     }
 
     private fun replaceAllMatches() {

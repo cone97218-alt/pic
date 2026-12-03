@@ -186,9 +186,15 @@ object MarkdownEditorSupport {
         private fun applySnapshot(snap: Snapshot) {
             restoring = true
             try {
-                editText.setText(snap.text)
-                val s = snap.selStart.coerceIn(0, snap.text.length)
-                val e = snap.selEnd.coerceIn(0, snap.text.length)
+                val ed = editText.text
+                if (ed != null) {
+                    ed.replace(0, ed.length, snap.text)
+                } else {
+                    editText.setText(snap.text)
+                }
+                val len = editText.text?.length ?: snap.text.length
+                val s = snap.selStart.coerceIn(0, len)
+                val e = snap.selEnd.coerceIn(0, len)
                 editText.setSelection(s, e)
                 lastText = snap.text
                 lastRecordAt = 0L
@@ -589,9 +595,9 @@ object MarkdownEditorSupport {
             if (inCodeBlock(hm.start())) continue
             val level = hm.group(1)?.length ?: 1
             val scale = when (level) {
-                1 -> 1.22f
-                2 -> 1.14f
-                3 -> 1.07f
+                1 -> 1.16f
+                2 -> 1.10f
+                3 -> 1.05f
                 else -> 1.02f
             }
             span(MdStyleSpan(Typeface.BOLD), hm.start(), hm.end())
