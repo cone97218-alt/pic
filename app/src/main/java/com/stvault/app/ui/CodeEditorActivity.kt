@@ -76,6 +76,7 @@ class CodeEditorActivity : AppCompatActivity() {
     private var lastFocusedMultiEdit: EditText? = null
     private var activeMdEdit: EditText? = null
     private var newlyAddedKey: String? = null
+    private var customPreviewAction: (() -> Unit)? = null
 
     private class LazyField(
         val hint: String,
@@ -115,7 +116,10 @@ class CodeEditorActivity : AppCompatActivity() {
         }
 
         binding.btnEditorClose.setOnClickListener { confirmExit() }
-        binding.btnEditorPreview.setOnClickListener { toggleMdPreviewMode() }
+        binding.btnEditorPreview.setOnClickListener {
+            val custom = customPreviewAction
+            if (custom != null) custom() else toggleMdPreviewMode()
+        }
         binding.btnEditorModeToggle.setOnClickListener { toggleVisualRawMode() }
         binding.btnEditorSearchToggle.setOnClickListener {
             if (showingMdPreview) toggleMdPreviewMode()
@@ -1672,9 +1676,10 @@ class CodeEditorActivity : AppCompatActivity() {
     }
 
     private fun buildComponentVisual(box: LinearLayout, root: JSONObject?) {
+        customPreviewAction = null
         if (root != null) {
             if (root.has("findRegex") && root.has("replaceString")) {
-                addPreviewActionButton(box, "渲染预览") {
+                customPreviewAction = {
                     flushVisualEdits()
                     val title = root.optString("scriptName", binding.tvEditorTitle.text?.toString().orEmpty()).ifBlank { "正则预览" }
                     ComponentPreviewActivity.openRegex(
@@ -1685,6 +1690,8 @@ class CodeEditorActivity : AppCompatActivity() {
                         ""
                     )
                 }
+                binding.btnEditorPreview.text = "预览"
+                binding.btnEditorPreview.visibility = View.VISIBLE
                 addEntryCard(box, "正则名称", null, null,
                     listOf(LazyField("名称", { root.optString("scriptName", "") }, { root.put("scriptName", it.trim()) }, single = true)),
                     expanded = true)
@@ -1699,11 +1706,13 @@ class CodeEditorActivity : AppCompatActivity() {
             }
             if (root.has("content") || root.has("script")) {
                 val key = if (root.has("content")) "content" else "script"
-                addPreviewActionButton(box, "沙盒预览") {
+                customPreviewAction = {
                     flushVisualEdits()
                     val title = root.optString("name", binding.tvEditorTitle.text?.toString().orEmpty()).ifBlank { "脚本预览" }
                     ComponentPreviewActivity.openHelper(this, title, root.optString(key, ""), "")
                 }
+                binding.btnEditorPreview.text = "预览"
+                binding.btnEditorPreview.visibility = View.VISIBLE
                 addEntryCard(box, "脚本名称", null, null,
                     listOf(LazyField("名称", { root.optString("name", "") }, { root.put("name", it.trim()) }, single = true)),
                     expanded = true)
@@ -1721,24 +1730,6 @@ class CodeEditorActivity : AppCompatActivity() {
         } else {
             buildPlainVisual(box, "组件代码")
         }
-    }
-
-    private fun addPreviewActionButton(parent: LinearLayout, label: String, onClick: () -> Unit) {
-        parent.addView(TextView(this).apply {
-            text = label
-            setTextColor(col(R.color.on_accent))
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                setColor(col(R.color.accent))
-                cornerRadius = dp(12).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)
-            ).apply { bottomMargin = dp(10) }
-            setOnClickListener { onClick() }
-        })
     }
 
     private fun buildPlainRawNotice(box: LinearLayout) {
