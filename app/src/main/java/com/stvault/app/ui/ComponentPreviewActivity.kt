@@ -60,6 +60,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
     private var regexListJson: String = ""
     private var charId: String = ""
     private var presetId: String = ""
+    private var linkedThemeId: String = ""
     private var showingSource: Boolean = false
     private var sourcePopulated: Boolean = false
     private var previewDark: Boolean = false
@@ -97,6 +98,7 @@ class ComponentPreviewActivity : AppCompatActivity() {
         regexListJson = payload?.regexListJson ?: ""
         charId = payload?.charId ?: ""
         presetId = payload?.presetId ?: ""
+        linkedThemeId = payload?.themeId ?: ""
 
         val uiMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         previewDark = (uiMode == Configuration.UI_MODE_NIGHT_YES)
@@ -548,15 +550,21 @@ class ComponentPreviewActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE)
         val renderMode = prefs.getString("greeting_render_mode", "plain") ?: "plain"
         val globalThemeId = prefs.getString("greeting_theme_id", "").orEmpty()
-        val themeBundle = if (renderMode == "theme" && globalThemeId.isNotEmpty()) {
-            activeGreetingThemeId = globalThemeId
-            extractThemeBundleForGreeting(globalThemeId)
+        // 3-tier priority: 1) script's own linked theme -> 2) global preview theme -> 3) clean fallback shell
+        val effectiveThemeId = when {
+            linkedThemeId.isNotEmpty() -> linkedThemeId
+            renderMode == "theme" && globalThemeId.isNotEmpty() -> globalThemeId
+            else -> ""
+        }
+        val themeBundle = if (effectiveThemeId.isNotEmpty()) {
+            activeGreetingThemeId = effectiveThemeId
+            extractThemeBundleForGreeting(effectiveThemeId)
         } else {
             activeGreetingThemeId = ""
             null
         }
         val hasBoundBg = themeBundle != null &&
-            BackgroundRepository.getInstance(this).getBoundBackground(globalThemeId) != null
+            BackgroundRepository.getInstance(this).getBoundBackground(effectiveThemeId) != null
 
         val bg = if (previewDark) "#18191D" else "#F4F3EF"
         val surface = if (previewDark) "#22242B" else "#FFFFFF"
@@ -1793,7 +1801,8 @@ ${theme.customCss}
         val greetingIndex: Int = 0,
         val regexListJson: String = "",
         val charId: String = "",
-        val presetId: String = ""
+        val presetId: String = "",
+        val themeId: String = ""
     )
 
     companion object {
@@ -1836,14 +1845,16 @@ ${theme.customCss}
             title: String,
             scriptCode: String,
             rawSource: String = "",
-            presetId: String = ""
+            presetId: String = "",
+            themeId: String = ""
         ) {
             pendingPayload = PreviewPayload(
                 mode = MODE_HELPER,
                 title = title,
                 scriptCode = scriptCode,
                 rawSource = rawSource,
-                presetId = presetId
+                presetId = presetId,
+                themeId = themeId
             )
             ctx.startActivity(Intent(ctx, ComponentPreviewActivity::class.java).apply {
                 putExtra(EXTRA_MODE, MODE_HELPER)

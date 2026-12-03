@@ -3814,7 +3814,11 @@ class MainActivity : AppCompatActivity() {
                 )
             } else {
                 val linkedPresetId = if (comp.linkedTargetType == "preset") comp.linkedTargetId else ""
-                ComponentPreviewActivity.openHelper(this@MainActivity, comp.name, parsed[1], parsed[2], presetId = linkedPresetId)
+                val linkedThemeId = if (comp.linkedTargetType == "theme") comp.linkedTargetId else ""
+                ComponentPreviewActivity.openHelper(
+                    this@MainActivity, comp.name, parsed[1], parsed[2],
+                    presetId = linkedPresetId, themeId = linkedThemeId
+                )
             }
         }
     }
