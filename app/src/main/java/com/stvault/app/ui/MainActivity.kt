@@ -738,7 +738,8 @@ class MainActivity : AppCompatActivity() {
             onClick = { c -> showComponentDetailDialog(c) },
             onDeleteClick = { c -> confirmDeleteComponent(c) },
             onToggleSelect = { id -> toggleBatchSelection(id) },
-            onLongClick = { c -> showComponentActionMenu(c) }
+            onLongClick = { c -> showComponentActionMenu(c) },
+            onNoteClick = { c -> showHelperNoteDialog(c) }
         )
         binding.wsComponents.rvComponents.adapter = componentsAdapter
         buildSimpleChips(
@@ -2678,12 +2679,20 @@ class MainActivity : AppCompatActivity() {
         val q = binding.wsComponents.etCompSearch.text?.toString().orEmpty()
         val groupVersions = prefs.getBoolean("group_versions", true)
         launchLatestRefresh("components") {
-            val (grouped, totalRaw) = withContext(Dispatchers.Default) {
-                com.stvault.app.core.VaultQueryEngine.queryComponents(
+            val (grouped, totalRaw, noteIds) = withContext(Dispatchers.Default) {
+                val (g, rawCount) = com.stvault.app.core.VaultQueryEngine.queryComponents(
                     this@MainActivity, libRepo, catManager, q, activeCompFilter, activeCompCategory, groupVersions
                 )
+                val ids = HashSet<String>()
+                for (item in g) {
+                    val c = item.primary
+                    if (c.type == "helper" && extractHelperScriptNote(libRepo.readComponentText(c)).isNotBlank()) {
+                        ids.add(c.id)
+                    }
+                }
+                Triple(g, rawCount, ids)
             }
-            componentsAdapter.submitList(grouped)
+            componentsAdapter.submitList(grouped, noteIds)
             binding.wsComponents.tvCompCount.text =
                 if (groupVersions && grouped.size < totalRaw) "共 ${grouped.size} 项 ($totalRaw 版)" else "共 ${grouped.size} 个"
         }
@@ -3712,6 +3721,68 @@ class MainActivity : AppCompatActivity() {
                 toast("分类已更新")
                 refreshCharactersList()
             }
+        }
+    }
+
+    private fun extractHelperScriptNote(rawContent: String): String {
+        val t = rawContent.trim()
+        if (t.isEmpty()) return ""
+        return try {
+            if (t.startsWith("{")) {
+                val o = org.json.JSONObject(t)
+                val direct = o.optString("info", o.optString("description", "")).trim()
+                if (direct.isNotEmpty()) return direct
+                val arr = o.optJSONArray("scripts")
+                if (arr != null) {
+                    val parts = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val note = item.optString("info", item.optString("description", "")).trim()
+                        if (note.isNotEmpty()) {
+                            val name = item.optString("name", "").trim()
+                            parts.add(if (arr.length() > 1 && name.isNotEmpty()) "### $name\n$note" else note)
+                        }
+                    }
+                    return parts.joinToString("\n\n---\n\n")
+                }
+                ""
+            } else if (t.startsWith("[")) {
+                val arr = org.json.JSONArray(t)
+                val parts = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val note = item.optString("info", item.optString("description", "")).trim()
+                    if (note.isNotEmpty()) {
+                        val name = item.optString("name", "").trim()
+                        parts.add(if (arr.length() > 1 && name.isNotEmpty()) "### $name\n$note" else note)
+                    }
+                }
+                parts.joinToString("\n\n---\n\n")
+            } else ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun showHelperNoteDialog(comp: ComponentRecord) {
+        lifecycleScope.launch {
+            val note = withContext(Dispatchers.IO) {
+                extractHelperScriptNote(libRepo.readComponentText(comp))
+            }
+            if (note.isBlank()) {
+                toast("该脚本暂无备注")
+                return@launch
+            }
+            VaultSheets.markdownViewer(
+                ctx = this@MainActivity,
+                title = "${comp.name} · 备注",
+                markdown = note,
+                primaryText = "关闭",
+                secondaryText = "编辑",
+                onSecondary = {
+                    CodeEditorActivity.open(this@MainActivity, CodeEditorActivity.MODULE_COMPONENT, comp.id, comp.name)
+                }
+            )
         }
     }
 

@@ -198,17 +198,25 @@ class ComponentsAdapter(
     private val onClick: (ComponentRecord) -> Unit,
     private val onDeleteClick: (ComponentRecord) -> Unit,
     private val onToggleSelect: (String) -> Unit,
-    private val onLongClick: (ComponentRecord) -> Unit = {}
+    private val onLongClick: (ComponentRecord) -> Unit = {},
+    private val onNoteClick: (ComponentRecord) -> Unit = {}
 ) : RecyclerView.Adapter<ComponentsAdapter.VH>() {
 
     private var items: List<GroupedItem<ComponentRecord>> = emptyList()
     private var selectionMode = false
     private var selectedIds: Set<String> = emptySet()
+    private var noteAvailableIds: Set<String> = emptySet()
 
-    fun submitList(list: List<GroupedItem<ComponentRecord>>) {
+    fun submitList(list: List<GroupedItem<ComponentRecord>>, noteIds: Set<String> = noteAvailableIds) {
         val old = items
+        val notesChanged = noteIds != noteAvailableIds
         items = list
-        AdapterDiffUtils.dispatchDiff(this, old, list) { it.primary.id }
+        noteAvailableIds = noteIds
+        if (notesChanged) {
+            notifyDataSetChanged()
+        } else {
+            AdapterDiffUtils.dispatchDiff(this, old, list) { it.primary.id }
+        }
     }
 
     fun updateSelection(enabled: Boolean, selected: Set<String>) {
@@ -236,6 +244,9 @@ class ComponentsAdapter(
         b.root.setStrokeColor(ContextCompat.getColor(ctx, if (isSelected) R.color.accent else R.color.border))
         b.root.strokeWidth = ((if (isSelected) 2 else 1) * d).toInt()
         b.btnResDelete.visibility = if (selectionMode) View.GONE else View.VISIBLE
+        val showNote = !selectionMode && c.type == "helper" && c.id in noteAvailableIds
+        b.btnResNote.visibility = if (showNote) View.VISIBLE else View.GONE
+        b.btnResNote.setOnClickListener { onNoteClick(c) }
 
         b.tvResBadge.visibility = View.VISIBLE
         val typeLabel = when (c.type) {

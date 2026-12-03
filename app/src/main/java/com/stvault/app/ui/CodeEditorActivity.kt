@@ -1716,6 +1716,10 @@ class CodeEditorActivity : AppCompatActivity() {
                 addEntryCard(box, "脚本名称", null, null,
                     listOf(LazyField("名称", { root.optString("name", "") }, { root.put("name", it.trim()) }, single = true)),
                     expanded = true)
+                val info = root.optString("info", "")
+                addEntryCard(box, "脚本备注", if (info.isNotEmpty()) "${info.length} 字" else "无", null,
+                    listOf(LazyField("备注", { root.optString("info", "") }, { root.put("info", it) }, minLines = 5)),
+                    preview = info)
                 val code = root.optString(key, "")
                 addEntryCard(box, "脚本代码", "${code.length} 字", null,
                     listOf(LazyField("代码", { root.optString(key, "") }, { root.put(key, it) }, mono = true, minLines = 15)),

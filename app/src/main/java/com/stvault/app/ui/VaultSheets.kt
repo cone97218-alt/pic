@@ -243,6 +243,76 @@ object VaultSheets {
         sheet.show()
     }
 
+    fun markdownViewer(
+        ctx: Context,
+        title: String,
+        markdown: String,
+        primaryText: String = "关闭",
+        onPrimary: (() -> Unit)? = null,
+        secondaryText: String? = null,
+        onSecondary: (() -> Unit)? = null
+    ) {
+        val (sheet, root) = createSheet(ctx)
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(makeTitle(ctx, title), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (markdown.isNotBlank()) {
+            val btnCopy = android.widget.ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_action_copy)
+                contentDescription = "复制"
+                setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6))
+                layoutParams = LinearLayout.LayoutParams(dp(ctx, 30), dp(ctx, 30)).apply {
+                    marginEnd = dp(ctx, 2)
+                }
+                setOnClickListener {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText(title, markdown))
+                    android.widget.Toast.makeText(ctx, "已复制备注", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            header.addView(btnCopy)
+        }
+        root.addView(header)
+
+        val maxH = (ctx.resources.displayMetrics.heightPixels * 0.56f).toInt()
+        val scroll = ScrollView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 10) }
+        }
+        val mdBox = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(ctx, 2), dp(ctx, 2), dp(ctx, 2), dp(ctx, 6))
+        }
+        MarkdownEditorSupport.renderPreview(ctx, mdBox, markdown)
+        scroll.addView(mdBox)
+        if (markdown.length > 350 || markdown.count { it == '\n' } > 8) {
+            scroll.layoutParams.height = maxH
+        }
+        root.addView(scroll)
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 14) }
+        }
+        if (secondaryText != null) {
+            btnRow.addView(makeOutlinedBtn(ctx, secondaryText) {
+                sheet.dismiss()
+                onSecondary?.invoke()
+            }, LinearLayout.LayoutParams(0, dp(ctx, 42), 0.9f).apply { marginEnd = dp(ctx, 10) })
+        }
+        btnRow.addView(makePrimaryBtn(ctx, primaryText) {
+            sheet.dismiss()
+            onPrimary?.invoke()
+        }, LinearLayout.LayoutParams(0, dp(ctx, 42), 1.2f))
+        root.addView(btnRow)
+        sheet.show()
+    }
+
     fun actionList(
         ctx: Context,
         title: String? = null,
