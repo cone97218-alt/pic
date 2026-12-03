@@ -98,6 +98,9 @@ class CodeEditorActivity : AppCompatActivity() {
             binding.btnEditorModeToggle.visibility = View.GONE
             binding.btnEditorSearchToggle.visibility = View.GONE
             binding.btnEditorFormat.visibility = View.GONE
+            binding.btnEditorReassign.visibility = View.GONE
+        } else {
+            binding.btnEditorReassign.setOnClickListener { showReassignModuleSheet() }
         }
 
         binding.btnEditorClose.setOnClickListener { confirmExit() }
@@ -1159,6 +1162,119 @@ class CodeEditorActivity : AppCompatActivity() {
                 et.scrollTo(0, maxScroll)
             }
         }
+    }
+
+    private fun showReassignModuleSheet() {
+        val allTargets = listOf(
+            Triple(MODULE_PRESET, "预设", "转为提示词 / 参数预设"),
+            Triple(MODULE_WORLDBOOK, "世界书", "转为世界书条目集"),
+            Triple(MODULE_CHARACTER, "角色卡", "转为 JSON 角色卡"),
+            Triple(MODULE_THEME, "美化", "转为界面美化主题"),
+            Triple(MODULE_COMPONENT, "组件", "转为正则 / 脚本 / 笔记组件")
+        ).filter { it.first != module }
+
+        val actions = allTargets.map { (targetMod, label, sub) ->
+            SheetAction("移至「$label」", sub) {
+                VaultSheets.confirm(
+                    ctx = this,
+                    title = "移至「$label」模块？",
+                    message = "将使用当前文件内容重新导入「$label」，导入成功后自动移除当前误分条目。",
+                    confirmText = "确认移动"
+                ) {
+                    performReassignModule(targetMod, label)
+                }
+            }
+        }
+        VaultSheets.actions(
+            ctx = this,
+            title = "重新归类到其他模块",
+            subtitle = "用于修正偶发自动识别错误",
+            actions = actions
+        )
+    }
+
+    private fun performReassignModule(targetModule: String, targetLabel: String) {
+        binding.btnEditorReassign.isEnabled = false
+        lifecycleScope.launch {
+            val (ok, msg) = withContext(Dispatchers.IO) {
+                try {
+                    val rawOriginal = if (dirty) {
+                        if (showingRawMode) binding.etCodeContent.text?.toString().orEmpty() else serializeCurrent()
+                    } else {
+                        readRawText().orEmpty()
+                    }
+                    val cleaned = rawOriginal.trimStart('\uFEFF')
+                    if (cleaned.isBlank()) {
+                        return@withContext false to "文件内容为空，无法移动"
+                    }
+                    val baseFileName = resolveCurrentFileName()
+                    val (imported, isDup) = when (targetModule) {
+                        MODULE_PRESET -> {
+                            val fn = if (baseFileName.endsWith(".json", true)) baseFileName else "$baseFileName.json"
+                            val (rec, dup) = libRepo.importPresetFromText(cleaned, fn)
+                            (rec != null || dup) to dup
+                        }
+                        MODULE_WORLDBOOK -> {
+                            val fn = if (baseFileName.endsWith(".json", true)) baseFileName else "$baseFileName.json"
+                            val (rec, dup, _) = libRepo.importWorldBookFromText(cleaned, fn)
+                            (rec != null || dup) to dup
+                        }
+                        MODULE_CHARACTER -> {
+                            val fn = if (baseFileName.endsWith(".json", true)) baseFileName else "$baseFileName.json"
+                            val (rec, dup, _) = libRepo.importCharacterFromBytes(cleaned.toByteArray(Charsets.UTF_8), fn, "reassign")
+                            (rec != null || dup) to dup
+                        }
+                        MODULE_THEME -> {
+                            val res = vaultRepo.importRawThemeText(cleaned, baseFileName, "手动改归类")
+                            (res != null) to (res?.second == true)
+                        }
+                        MODULE_COMPONENT -> {
+                            val (rec, dup, _) = libRepo.importComponentFromText(cleaned, baseFileName)
+                            (rec != null || dup) to dup
+                        }
+                        else -> false to false
+                    }
+                    if (!imported) {
+                        return@withContext false to "该文件格式不符合「$targetLabel」要求，未做改动"
+                    }
+                    // Safe delete old misclassified record only after target import succeeded
+                    when (module) {
+                        MODULE_THEME -> vaultRepo.deleteSource(recordId)
+                        MODULE_CHARACTER -> libRepo.deleteCharacter(recordId)
+                        MODULE_WORLDBOOK -> libRepo.deleteWorldBook(recordId)
+                        MODULE_PRESET -> libRepo.deletePreset(recordId)
+                        MODULE_COMPONENT -> libRepo.deleteComponent(recordId)
+                    }
+                    val doneMsg = if (isDup) {
+                        "「$targetLabel」中已存在相同文件，已移除当前误分条目"
+                    } else {
+                        "已成功移至「$targetLabel」模块"
+                    }
+                    true to doneMsg
+                } catch (e: Exception) {
+                    false to "移动失败：${e.message}"
+                }
+            }
+            binding.btnEditorReassign.isEnabled = true
+            toast(msg)
+            if (ok) {
+                dirty = false
+                setResult(RESULT_OK)
+                finish()
+            }
+        }
+    }
+
+    private fun resolveCurrentFileName(): String {
+        val raw = when (module) {
+            MODULE_THEME -> vaultRepo.getSourceById(recordId)?.let { it.fileName.ifBlank { it.name } }
+            MODULE_CHARACTER -> libRepo.getCharacterById(recordId)?.let { it.fileName.ifBlank { it.name } }
+            MODULE_WORLDBOOK -> libRepo.getWorldBookById(recordId)?.let { it.fileName.ifBlank { it.name } }
+            MODULE_PRESET -> libRepo.getPresetById(recordId)?.let { it.fileName.ifBlank { it.name } }
+            MODULE_COMPONENT -> libRepo.getComponentById(recordId)?.let { it.fileName.ifBlank { it.name } }
+            else -> null
+        }.orEmpty().trim()
+        return raw.ifBlank { binding.tvEditorTitle.text?.toString()?.trim().orEmpty().ifBlank { "resource.json" } }
     }
 
     private fun toast(msg: String) {

@@ -180,12 +180,28 @@
 
         <TextView
             android:id="@+id/tvEditorMeta"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
             android:singleLine="true"
             android:text="准备就绪"
             android:textColor="@color/text_muted"
             android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnEditorReassign"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:paddingStart="10dp"
+            android:paddingEnd="2dp"
+            android:text="改归类 ▾"
+            android:textColor="@color/accent"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
     <View
