@@ -50,10 +50,10 @@ object VaultQueryEngine {
         if (filter != "has_comp" || libRepo == null) {
             return repo.searchSourceRows(query, filter, category, groupVariants, sort)
         }
-        val linkedThemeIds = libRepo.searchComponents("", "all")
+        val linkedThemeIds = libRepo.getAllComponents()
             .asSequence()
-            .filter { it.linkedHostType == "theme" && it.linkedHostId.isNotEmpty() }
-            .map { it.linkedHostId }
+            .filter { it.linkedTargetType == "theme" && it.linkedTargetId.isNotEmpty() }
+            .map { it.linkedTargetId }
             .toHashSet()
         if (linkedThemeIds.isEmpty()) return emptyList()
         val linkedSeriesKeys = repo.getAllSources()

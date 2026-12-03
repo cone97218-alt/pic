@@ -3791,7 +3791,7 @@ class MainActivity : AppCompatActivity() {
                     this@MainActivity, comp.name, parsed[1], parsed[2], parsed[3], parsed[4]
                 )
             } else {
-                val linkedPresetId = if (comp.linkedHostType == "preset") comp.linkedHostId else ""
+                val linkedPresetId = if (comp.linkedTargetType == "preset") comp.linkedTargetId else ""
                 ComponentPreviewActivity.openHelper(this@MainActivity, comp.name, parsed[1], parsed[2], presetId = linkedPresetId)
             }
         }
