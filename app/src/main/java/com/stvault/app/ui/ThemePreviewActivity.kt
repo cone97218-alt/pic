@@ -51,6 +51,9 @@ class ThemePreviewActivity : AppCompatActivity() {
     private var currentRandomBucketIdx: Int = -1
     private var pickingAvatarType: String = "ai" // "ai" | "user"
     private val bgRepo by lazy { com.stvault.app.core.BackgroundRepository.getInstance(this) }
+    private val libRepo by lazy { com.stvault.app.core.ResourceLibraryRepository.getInstance(this) }
+    private var runLinkedScripts: Boolean = true
+    private var currentLinkedScriptCount: Int = 0
     // null = use theme default bound bg; "" = temporarily no bg; non-empty = specific bgId
     private var activePreviewBgId: String? = null
 
@@ -99,6 +102,12 @@ class ThemePreviewActivity : AppCompatActivity() {
         binding.btnClosePreview.setOnClickListener { finish() }
         binding.btnPreviewSettings.setOnClickListener { showPreviewSettingsDialog() }
         binding.btnPreviewInstall.setOnClickListener { showInstallToTavernSheet() }
+        binding.btnPreviewScripts.setOnClickListener {
+            runLinkedScripts = !runLinkedScripts
+            updateLinkedScriptBtn()
+            toast(if (runLinkedScripts) "已启用关联脚本 ($currentLinkedScriptCount)" else "已暂停关联脚本")
+            renderPreview()
+        }
         isRandomDrawMode = intent.getBooleanExtra(EXTRA_RANDOM_DRAW, false)
         currentRandomBucketIdx = intent.getIntExtra(EXTRA_RANDOM_BUCKET_IDX, -1)
         if (isRandomDrawMode && randomDrawPool.sumOf { it.size } > 1) {
@@ -411,14 +420,108 @@ class ThemePreviewActivity : AppCompatActivity() {
         binding.pbPreviewLoading.visibility = View.VISIBLE
         val titleSnap = currentTitle
         val rawSnap = currentRawText
+        val sourceIdSnap = currentSourceId
+        val siblingIdsSnap = siblingVariants.map { it.id }
+        val scriptsEnabledSnap = runLinkedScripts
         lifecycleScope.launch {
-            val html = withContext(Dispatchers.Default) {
-                buildRealSillyTavernHtml(titleSnap, rawSnap)
+            val (html, scriptCount) = withContext(Dispatchers.Default) {
+                val scripts = collectLinkedHelperScripts(sourceIdSnap, siblingIdsSnap)
+                val built = buildRealSillyTavernHtml(
+                    titleSnap,
+                    rawSnap,
+                    if (scriptsEnabledSnap) scripts else emptyList()
+                )
+                built to scripts.size
             }
             if (!isFinishing && !isDestroyed) {
+                currentLinkedScriptCount = scriptCount
+                updateLinkedScriptBtn()
                 binding.webPreview.loadDataWithBaseURL(ST_LOCAL_ORIGIN, html, "text/html", "UTF-8", null)
             }
         }
+    }
+
+    private fun updateLinkedScriptBtn() {
+        if (currentLinkedScriptCount <= 0) {
+            binding.btnPreviewScripts.visibility = View.GONE
+            return
+        }
+        binding.btnPreviewScripts.visibility = View.VISIBLE
+        binding.btnPreviewScripts.text = if (runLinkedScripts) "脚本" else "脚本·关"
+        binding.btnPreviewScripts.setTextColor(
+            ContextCompat.getColor(this, if (runLinkedScripts) R.color.accent else R.color.text_muted)
+        )
+    }
+
+    private fun collectLinkedHelperScripts(sourceId: String, siblingIds: List<String>): List<Pair<String, String>> {
+        if (sourceId.isBlank()) return emptyList()
+        var helpers = libRepo.getComponentsLinkedTo("theme", sourceId).filter { it.type == "helper" }
+        if (helpers.isEmpty() && siblingIds.size > 1) {
+            val seen = HashSet<String>()
+            val merged = mutableListOf<com.stvault.app.model.ComponentRecord>()
+            for (sid in siblingIds) {
+                for (c in libRepo.getComponentsLinkedTo("theme", sid)) {
+                    if (c.type == "helper" && seen.add(c.id)) merged.add(c)
+                }
+            }
+            helpers = merged
+        }
+        if (helpers.isEmpty()) return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        for (h in helpers) {
+            val raw = libRepo.readComponentText(h).trim()
+            if (raw.isEmpty()) continue
+            val extracted = extractHelperJsCodes(raw)
+            if (extracted.isNotEmpty()) {
+                for ((idx, js) in extracted.withIndex()) {
+                    val label = if (extracted.size > 1) "${h.name}#${idx + 1}" else h.name
+                    out.add(label to js)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun extractHelperJsCodes(raw: String): List<String> {
+        val t = raw.trim()
+        if (t.isEmpty()) return emptyList()
+        if (t.startsWith("{")) {
+            return try {
+                val o = JSONObject(t)
+                val res = mutableListOf<String>()
+                o.optJSONArray("scripts")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        if (item.has("enabled") && !item.optBoolean("enabled", true)) continue
+                        val code = item.optString("content", item.optString("script", "")).trim()
+                        if (code.isNotEmpty()) res.add(code)
+                    }
+                }
+                if (res.isEmpty()) {
+                    val single = o.optString("content", o.optString("script", "")).trim()
+                    if (single.isNotEmpty()) res.add(single)
+                }
+                res
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        if (t.startsWith("[")) {
+            return try {
+                val arr = org.json.JSONArray(t)
+                val res = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    if (item.has("enabled") && !item.optBoolean("enabled", true)) continue
+                    val code = item.optString("content", item.optString("script", "")).trim()
+                    if (code.isNotEmpty()) res.add(code)
+                }
+                res
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        return listOf(t)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -609,6 +712,224 @@ class ThemePreviewActivity : AppCompatActivity() {
         VaultSheets.actionList(ctx = this, title = sheetTitle, actions = actions)
     }
 
+    private fun buildThemeHelperScriptBlock(
+        scripts: List<Pair<String, String>>,
+        aiName: String,
+        userName: String
+    ): String {
+        if (scripts.isEmpty()) return ""
+        val sb = StringBuilder()
+        sb.append("<script>\n")
+        sb.append(
+            """
+            (function(){
+              var listeners = {};
+              var readyCbs = [];
+              function showToast(msg){
+                try {
+                  var box = document.getElementById('__stvault_toast');
+                  if (!box) {
+                    box = document.createElement('div');
+                    box.id = '__stvault_toast';
+                    box.style.cssText = 'position:fixed;top:54px;right:12px;z-index:99999;max-width:75vw;padding:8px 12px;border-radius:10px;background:rgba(24,24,27,0.88);color:#fff;font-size:12px;pointer-events:none;transition:opacity .25s;';
+                    document.body.appendChild(box);
+                  }
+                  box.textContent = String(msg || '');
+                  box.style.opacity = '1';
+                  clearTimeout(box.__t);
+                  box.__t = setTimeout(function(){ box.style.opacity = '0'; }, 2200);
+                } catch(e){}
+              }
+              window.toastr = window.toastr || {
+                info: showToast, success: showToast, warning: showToast, error: showToast, clear: function(){}
+              };
+              window.tavern_events = window.tavern_events || {
+                APP_READY: 'app_ready',
+                CHAT_CHANGED: 'chat_id_changed',
+                MESSAGE_RECEIVED: 'message_received',
+                MESSAGE_SENT: 'message_sent',
+                MESSAGE_RENDERED: 'character_message_rendered',
+                SETTINGS_UPDATED: 'settings_updated'
+              };
+              window.TavernHelper = window.TavernHelper || {
+                eventOn: function(ev, fn){ if (typeof fn === 'function') { (listeners[ev] = listeners[ev] || []).push(fn); } },
+                eventOnce: function(ev, fn){ if (typeof fn === 'function') { (listeners[ev] = listeners[ev] || []).push(fn); } },
+                eventEmit: function(ev){
+                  var args = Array.prototype.slice.call(arguments, 1);
+                  (listeners[ev] || []).forEach(function(fn){ try { fn.apply(null, args); } catch(e){} });
+                },
+                eventRemoveListener: function(){},
+                triggerSlash: function(cmd){ showToast(cmd); return Promise.resolve(''); },
+                getVariables: function(){ return {}; },
+                replaceVariables: function(){},
+                getChatMessages: function(){ return []; },
+                generate: function(){ return Promise.resolve(''); }
+              };
+              window.eventOn = window.eventOn || window.TavernHelper.eventOn;
+              window.eventOnce = window.eventOnce || window.TavernHelper.eventOnce;
+              window.eventEmit = window.eventEmit || window.TavernHelper.eventEmit;
+              window.triggerSlash = window.triggerSlash || window.TavernHelper.triggerSlash;
+              window.SillyTavern = window.SillyTavern || {
+                getContext: function(){
+                  return {
+                    name1: ${JSONObject.quote(userName)},
+                    name2: ${JSONObject.quote(aiName)},
+                    chat: [],
+                    characters: [],
+                    eventSource: { on: window.eventOn, once: window.eventOnce, emit: window.eventEmit },
+                    event_types: window.tavern_events
+                  };
+                }
+              };
+              if (!window.jQuery) {
+                function toNodes(x){
+                  if (!x) return [];
+                  if (typeof x === 'function') { readyCbs.push(x); return []; }
+                  if (typeof x === 'string') {
+                    var t = x.trim();
+                    if (t.charAt(0) === '<') {
+                      var tmp = document.createElement('div');
+                      tmp.innerHTML = t;
+                      return Array.prototype.slice.call(tmp.childNodes);
+                    }
+                    try { return Array.prototype.slice.call(document.querySelectorAll(t)); } catch(e){ return []; }
+                  }
+                  if (x instanceof Node) return [x];
+                  if (x.length != null && typeof x !== 'string') return Array.prototype.slice.call(x);
+                  return [];
+                }
+                function wrap(els){
+                  var list = els || [];
+                  var api = {
+                    length: list.length,
+                    get: function(i){ return i == null ? list : list[i]; },
+                    each: function(fn){ list.forEach(function(el, i){ fn.call(el, i, el); }); return api; },
+                    find: function(sel){
+                      var res = [];
+                      list.forEach(function(el){ if (el.querySelectorAll) res = res.concat(Array.prototype.slice.call(el.querySelectorAll(sel))); });
+                      return wrap(res);
+                    },
+                    parent: function(){ return wrap(list.map(function(el){ return el.parentElement; }).filter(Boolean)); },
+                    children: function(){
+                      var res = [];
+                      list.forEach(function(el){ if (el.children) res = res.concat(Array.prototype.slice.call(el.children)); });
+                      return wrap(res);
+                    },
+                    closest: function(sel){ return wrap(list.map(function(el){ return el.closest ? el.closest(sel) : null; }).filter(Boolean)); },
+                    append: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('beforeend', c);
+                        else toNodes(c).forEach(function(n){ el.appendChild(n); });
+                      });
+                      return api;
+                    },
+                    prepend: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('afterbegin', c);
+                        else toNodes(c).reverse().forEach(function(n){ el.insertBefore(n, el.firstChild); });
+                      });
+                      return api;
+                    },
+                    after: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('afterend', c);
+                        else if (el.parentNode) toNodes(c).forEach(function(n){ el.parentNode.insertBefore(n, el.nextSibling); });
+                      });
+                      return api;
+                    },
+                    before: function(c){
+                      list.forEach(function(el){
+                        if (typeof c === 'string') el.insertAdjacentHTML('beforebegin', c);
+                        else if (el.parentNode) toNodes(c).forEach(function(n){ el.parentNode.insertBefore(n, el); });
+                      });
+                      return api;
+                    },
+                    appendTo: function(target){ wrap(toNodes(target)).append(list); return api; },
+                    html: function(v){
+                      if (v === undefined) return list[0] ? list[0].innerHTML : '';
+                      list.forEach(function(el){ el.innerHTML = v; }); return api;
+                    },
+                    text: function(v){
+                      if (v === undefined) return list[0] ? list[0].textContent : '';
+                      list.forEach(function(el){ el.textContent = v; }); return api;
+                    },
+                    val: function(v){
+                      if (v === undefined) return list[0] ? list[0].value : '';
+                      list.forEach(function(el){ el.value = v; }); return api;
+                    },
+                    css: function(k, v){
+                      if (typeof k === 'object') { list.forEach(function(el){ Object.assign(el.style, k); }); return api; }
+                      if (v === undefined) return list[0] ? getComputedStyle(list[0])[k] : '';
+                      list.forEach(function(el){ el.style[k] = v; }); return api;
+                    },
+                    attr: function(k, v){
+                      if (v === undefined) return list[0] && list[0].getAttribute ? list[0].getAttribute(k) : undefined;
+                      list.forEach(function(el){ if (el.setAttribute) el.setAttribute(k, v); }); return api;
+                    },
+                    prop: function(k, v){
+                      if (v === undefined) return list[0] ? list[0][k] : undefined;
+                      list.forEach(function(el){ el[k] = v; }); return api;
+                    },
+                    addClass: function(c){ list.forEach(function(el){ if (el.classList) String(c).split(/\s+/).filter(Boolean).forEach(function(x){ el.classList.add(x); }); }); return api; },
+                    removeClass: function(c){ list.forEach(function(el){ if (el.classList) String(c).split(/\s+/).filter(Boolean).forEach(function(x){ el.classList.remove(x); }); }); return api; },
+                    toggleClass: function(c){ list.forEach(function(el){ if (el.classList) String(c).split(/\s+/).filter(Boolean).forEach(function(x){ el.classList.toggle(x); }); }); return api; },
+                    hasClass: function(c){ return list[0] && list[0].classList ? list[0].classList.contains(c) : false; },
+                    show: function(){ list.forEach(function(el){ el.style.display = ''; }); return api; },
+                    hide: function(){ list.forEach(function(el){ el.style.display = 'none'; }); return api; },
+                    remove: function(){ list.forEach(function(el){ if (el.parentNode) el.parentNode.removeChild(el); }); return api; },
+                    empty: function(){ list.forEach(function(el){ el.innerHTML = ''; }); return api; },
+                    on: function(ev, selOrFn, fn){
+                      var cb = typeof selOrFn === 'function' ? selOrFn : fn;
+                      var sel = typeof selOrFn === 'string' ? selOrFn : null;
+                      if (!cb) return api;
+                      String(ev).split(/\s+/).forEach(function(eName){
+                        var base = eName.split('.')[0];
+                        list.forEach(function(el){
+                          el.addEventListener(base, function(e){
+                            if (!sel) return cb.call(el, e);
+                            var m = e.target && e.target.closest ? e.target.closest(sel) : null;
+                            if (m && el.contains(m)) cb.call(m, e);
+                          });
+                        });
+                      });
+                      return api;
+                    },
+                    off: function(){ return api; },
+                    click: function(fn){ return fn ? api.on('click', fn) : (list.forEach(function(el){ if (el.click) el.click(); }), api); },
+                    ready: function(fn){ if (typeof fn === 'function') readyCbs.push(fn); return api; }
+                  };
+                  list.forEach(function(el, i){ api[i] = el; });
+                  return api;
+                }
+                window.jQuery = window.$ = function(x){ return wrap(toNodes(x)); };
+                window.jQuery.fn = {};
+              }
+              window.__stvaultRunReady = function(){
+                while (readyCbs.length) {
+                  var fn = readyCbs.shift();
+                  try { fn(window.jQuery); } catch(e) { console.warn('[STVault Ready]', e); }
+                }
+                try { window.eventEmit('app_ready'); } catch(e){}
+                try { window.eventEmit('chat_id_changed'); } catch(e){}
+              };
+            })();
+            """.trimIndent()
+        )
+        sb.append("\n</script>\n")
+        for ((name, rawJs) in scripts) {
+            val safeJs = rawJs.replace("</script", "<\\/script", ignoreCase = true)
+            sb.append("<script>\n")
+            sb.append("try {\n(function(){\n")
+            sb.append(safeJs)
+            sb.append("\n})();\n} catch(e) { console.warn('[STVault Helper: ")
+            sb.append(name.replace("'", "\\'"))
+            sb.append("]', e); }\n")
+            sb.append("</script>\n")
+        }
+        sb.append("<script>if (window.__stvaultRunReady) setTimeout(window.__stvaultRunReady, 30);</script>\n")
+        return sb.toString()
+    }
+
     private fun showPreviewSettingsDialog() {
         val scroll = ScrollView(this)
         val root = LinearLayout(this).apply {
@@ -743,7 +1064,11 @@ class ThemePreviewActivity : AppCompatActivity() {
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
 
-    private fun buildRealSillyTavernHtml(title: String, rawText: String): String {
+    private fun buildRealSillyTavernHtml(
+        title: String,
+        rawText: String,
+        linkedScripts: List<Pair<String, String>> = emptyList()
+    ): String {
         var customCss = ""
         val bodyClasses = mutableListOf<String>()
         val rootVars = StringBuilder()
@@ -1097,6 +1422,7 @@ $safeCustomCss
       </div>
     </div>
   </div>
+  ${buildThemeHelperScriptBlock(linkedScripts, aiName, userName)}
 </body>
 </html>
         """.trimIndent()
