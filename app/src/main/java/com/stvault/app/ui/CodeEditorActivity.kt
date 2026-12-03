@@ -75,6 +75,7 @@ class CodeEditorActivity : AppCompatActivity() {
     private val visualCommitCallbacks = mutableListOf<() -> Unit>()
     private var lastFocusedMultiEdit: EditText? = null
     private var activeMdEdit: EditText? = null
+    private var newlyAddedKey: String? = null
 
     private class LazyField(
         val hint: String,
@@ -824,7 +825,7 @@ class CodeEditorActivity : AppCompatActivity() {
         val book = target.optJSONObject("character_book")
         if (book != null) {
             val n = (book.optJSONArray("entries")?.length() ?: book.optJSONObject("entries")?.length() ?: 0)
-            if (n > 0) {
+            if (n > 0 || q.isEmpty()) {
                 addSectionTitle(box, "内置世界书 ($n)")
                 buildWorldEntries(box, book, q, null)
             }
@@ -845,18 +846,38 @@ class CodeEditorActivity : AppCompatActivity() {
     }
 
     private fun buildPresetVisual(box: LinearLayout, root: JSONObject, q: String) {
+        if (q.isEmpty()) {
+            addSubtleAddButton(box, "+ 新增提示词") { promptAddPresetPrompt(root) }
+        }
         val arr = root.optJSONArray("prompts")
         if (arr == null || arr.length() == 0) {
-            buildPlainRawNotice(box)
+            box.addView(TextView(this).apply {
+                text = "暂无提示词，点击上方「+ 新增提示词」创建"
+                setTextColor(col(R.color.text_muted))
+                textSize = 12.5f
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+            })
             return
         }
-        val items = mutableListOf<() -> Unit>()
+        val orderedIndices = mutableListOf<Int>()
         for (i in 0 until arr.length()) {
             val p = arr.optJSONObject(i) ?: continue
-            val pName = p.optString("name", p.optString("identifier", "提示词 #${i + 1}"))
+            val id = p.optString("identifier", "")
+            if (newlyAddedKey != null && id == newlyAddedKey) {
+                orderedIndices.add(0, i)
+            } else {
+                orderedIndices.add(i)
+            }
+        }
+        val items = mutableListOf<() -> Unit>()
+        for (i in orderedIndices) {
+            val p = arr.optJSONObject(i) ?: continue
+            val id = p.optString("identifier", "")
+            val pName = p.optString("name", id.ifBlank { "提示词 #${i + 1}" })
             val content = p.optString("content", "")
             if (q.isNotEmpty() && !pName.lowercase().contains(q) && !content.lowercase().contains(q)) continue
             val enabled = p.optBoolean("enabled", true)
+            val isNew = newlyAddedKey != null && id == newlyAddedKey
             items.add {
                 addEntryCard(
                     box, pName.ifBlank { "提示词 #${i + 1}" },
@@ -866,6 +887,7 @@ class CodeEditorActivity : AppCompatActivity() {
                         LazyField("标题", { p.optString("name", "") }, { p.put("name", it.trim()) }, single = true),
                         LazyField("正文", { p.optString("content", "") }, { p.put("content", it) }, minLines = 6)
                     ),
+                    expanded = isNew,
                     preview = content
                 )
             }
@@ -875,6 +897,9 @@ class CodeEditorActivity : AppCompatActivity() {
 
     /** Works for both a worldbook root and a character's character_book (entries as object or array). */
     private fun buildWorldEntries(box: LinearLayout, container: JSONObject, q: String, @Suppress("UNUSED_PARAMETER") unused: String?) {
+        if (q.isEmpty()) {
+            addSubtleAddButton(box, "+ 新增条目") { promptAddWorldBookEntry(container) }
+        }
         val list = mutableListOf<JSONObject>()
         container.optJSONObject("entries")?.let { o ->
             val it = o.keys()
@@ -883,11 +908,26 @@ class CodeEditorActivity : AppCompatActivity() {
             for (i in 0 until a.length()) a.optJSONObject(i)?.let { e -> list.add(e) }
         }
         if (list.isEmpty()) {
-            buildPlainRawNotice(box)
+            box.addView(TextView(this).apply {
+                text = "暂无条目，点击上方「+ 新增条目」创建"
+                setTextColor(col(R.color.text_muted))
+                textSize = 12.5f
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+            })
             return
         }
-        val items = mutableListOf<() -> Unit>()
+        val ordered = mutableListOf<Pair<Int, JSONObject>>()
         list.forEachIndexed { idx, e ->
+            val uidStr = "wb_${e.optInt("uid", e.optInt("id", idx))}"
+            if (newlyAddedKey != null && uidStr == newlyAddedKey) {
+                ordered.add(0, idx to e)
+            } else {
+                ordered.add(idx to e)
+            }
+        }
+        val items = mutableListOf<() -> Unit>()
+        for ((idx, e) in ordered) {
+            val uidStr = "wb_${e.optInt("uid", e.optInt("id", idx))}"
             val comment = e.optString("comment", e.optString("name", ""))
             val keyArr = e.optJSONArray("key") ?: e.optJSONArray("keys")
             val keysJoined = buildString {
@@ -898,19 +938,22 @@ class CodeEditorActivity : AppCompatActivity() {
             }
             val content = e.optString("content", "")
             if (q.isNotEmpty() && !comment.lowercase().contains(q) && !keysJoined.lowercase().contains(q) &&
-                !content.lowercase().contains(q)) return@forEachIndexed
+                !content.lowercase().contains(q)) continue
             val enabled = if (e.has("disable")) !e.optBoolean("disable", false) else e.optBoolean("enabled", true)
             val dot = when {
                 !enabled -> Color.parseColor("#8E8E98")
                 e.optBoolean("constant", false) -> Color.parseColor("#3B82F6")
                 else -> Color.parseColor("#16A34A")
             }
+            val isNew = newlyAddedKey != null && uidStr == newlyAddedKey
             items.add {
                 addEntryCard(
                     box, comment.ifBlank { keysJoined.ifBlank { "条目 #${idx + 1}" } },
                     "${if (keysJoined.isNotEmpty()) "$keysJoined · " else ""}${content.length} 字", dot,
                     listOf(
-                        LazyField("条目名称", { e.optString("comment", "") }, { e.put("comment", it.trim()) }, single = true),
+                        LazyField("条目名称", { e.optString("comment", e.optString("name", "")) }, {
+                            if (e.has("comment") || !e.has("name")) e.put("comment", it.trim()) else e.put("name", it.trim())
+                        }, single = true),
                         LazyField("触发关键词（逗号分隔）", {
                             val a = e.optJSONArray("key") ?: e.optJSONArray("keys")
                             buildString {
@@ -925,11 +968,169 @@ class CodeEditorActivity : AppCompatActivity() {
                         }, single = true),
                         LazyField("正文", { e.optString("content", "") }, { e.put("content", it) }, minLines = 6)
                     ),
+                    expanded = isNew,
                     preview = content
                 )
             }
         }
         addPaged(box, items)
+    }
+
+    private fun addSubtleAddButton(parent: LinearLayout, label: String, onClick: () -> Unit) {
+        parent.addView(TextView(this).apply {
+            text = label
+            setTextColor(col(R.color.text_primary))
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(col(R.color.pill_accent_bg))
+                setStroke(dp(1), col(R.color.pill_accent_stroke))
+                cornerRadius = dp(10).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)
+            ).apply { bottomMargin = dp(10) }
+            setOnClickListener { onClick() }
+        })
+    }
+
+    private fun promptAddPresetPrompt(root: JSONObject) {
+        VaultSheets.input(
+            ctx = this,
+            title = "新增提示词",
+            hint = "输入提示词标题（可留空）",
+            initialValue = "",
+            confirmText = "添加"
+        ) { rawTitle ->
+            flushVisualEdits()
+            val arr = root.optJSONArray("prompts") ?: JSONArray().also { root.put("prompts", it) }
+            val title = rawTitle.trim().ifBlank { "新提示词 #${arr.length() + 1}" }
+            val newId = "custom_${System.currentTimeMillis()}_${(100..999).random()}"
+            val obj = JSONObject().apply {
+                put("identifier", newId)
+                put("name", title)
+                put("system_prompt", false)
+                put("enabled", true)
+                put("marker", false)
+                put("role", "system")
+                put("content", "")
+                put("injection_position", 0)
+                put("injection_depth", 4)
+                put("forbid_overrides", false)
+            }
+            arr.put(obj)
+            val orderGroups = root.optJSONArray("prompt_order")
+            if (orderGroups != null) {
+                for (i in 0 until orderGroups.length()) {
+                    val grp = orderGroups.optJSONObject(i) ?: continue
+                    val ord = grp.optJSONArray("order") ?: continue
+                    ord.put(JSONObject().apply {
+                        put("identifier", newId)
+                        put("enabled", true)
+                    })
+                }
+            }
+            newlyAddedKey = newId
+            dirty = true
+            buildVisualSections("")
+            updateMetaBar()
+            binding.scrollVisualEditor.post { binding.scrollVisualEditor.smoothScrollTo(0, 0) }
+            toast("已添加「$title」，请编辑后保存")
+        }
+    }
+
+    private fun promptAddWorldBookEntry(container: JSONObject) {
+        VaultSheets.input(
+            ctx = this,
+            title = "新增世界书条目",
+            hint = "输入条目名称（可留空）",
+            initialValue = "",
+            confirmText = "添加"
+        ) { rawTitle ->
+            flushVisualEdits()
+            val entriesObj = container.optJSONObject("entries")
+            val entriesArr = container.optJSONArray("entries")
+            var maxUid = -1
+            if (entriesObj != null) {
+                val it = entriesObj.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    k.toIntOrNull()?.let { if (it > maxUid) maxUid = it }
+                    entriesObj.optJSONObject(k)?.let { e ->
+                        val u = e.optInt("uid", e.optInt("id", -1))
+                        if (u > maxUid) maxUid = u
+                    }
+                }
+            } else if (entriesArr != null) {
+                for (i in 0 until entriesArr.length()) {
+                    val e = entriesArr.optJSONObject(i) ?: continue
+                    val u = e.optInt("uid", e.optInt("id", i))
+                    if (u > maxUid) maxUid = u
+                }
+            }
+            val newUid = maxUid + 1
+            val title = rawTitle.trim().ifBlank { "新条目 #${newUid + 1}" }
+
+            if (entriesArr != null) {
+                val entry = JSONObject().apply {
+                    put("id", newUid)
+                    put("uid", newUid)
+                    put("keys", JSONArray())
+                    put("secondary_keys", JSONArray())
+                    put("comment", title)
+                    put("name", title)
+                    put("content", "")
+                    put("constant", false)
+                    put("selective", true)
+                    put("insertion_order", 100)
+                    put("order", 100)
+                    put("enabled", true)
+                    put("disable", false)
+                    put("position", "before_char")
+                    put("priority", 10)
+                    put("extensions", JSONObject())
+                }
+                entriesArr.put(entry)
+            } else {
+                val targetObj = entriesObj ?: JSONObject().also { container.put("entries", it) }
+                val entry = JSONObject().apply {
+                    put("uid", newUid)
+                    put("key", JSONArray())
+                    put("keysecondary", JSONArray())
+                    put("comment", title)
+                    put("content", "")
+                    put("constant", false)
+                    put("selective", true)
+                    put("selectiveLogic", 0)
+                    put("addMemo", true)
+                    put("order", 100)
+                    put("position", 0)
+                    put("disable", false)
+                    put("excludeRecursion", false)
+                    put("preventRecursion", false)
+                    put("delayUntilRecursion", false)
+                    put("probability", 100)
+                    put("useProbability", true)
+                    put("depth", 4)
+                    put("group", "")
+                    put("groupOverride", false)
+                    put("groupWeight", 100)
+                    put("automationId", "")
+                    put("vectorized", false)
+                    put("sticky", 0)
+                    put("cooldown", 0)
+                    put("delay", 0)
+                }
+                targetObj.put(newUid.toString(), entry)
+            }
+
+            newlyAddedKey = "wb_$newUid"
+            dirty = true
+            buildVisualSections("")
+            updateMetaBar()
+            toast("已添加「$title」，请编辑后保存")
+        }
     }
 
     private fun buildComponentVisual(box: LinearLayout, root: JSONObject?) {
