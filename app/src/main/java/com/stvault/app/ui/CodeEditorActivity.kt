@@ -946,19 +946,14 @@ class CodeEditorActivity : AppCompatActivity() {
                 mdSplitLevel = 0
                 mdSplitRelLabel = ""
             } else {
-                val distinctSecLevels = mdSplitSections.map { it.level }.filter { it > 0 }.distinct().sorted()
-                val secRelMap = distinctSecLevels.withIndex().associate { (idx, raw) -> raw to (idx + 1) }
                 val expandIdx = mdSplitExpandedIdx.coerceIn(0, mdSplitSections.lastIndex)
                 for (i in mdSplitSections.indices) {
                     val sec = mdSplitSections[i]
-                    val badge = if (sec.level > 0) {
-                        MarkdownEditorSupport.relativeLevelLabel(secRelMap[sec.level] ?: 1)
-                    } else "前言"
                     val beforeCount = box.childCount
                     addEntryCard(
                         box,
                         sec.title,
-                        "$badge · ${sec.content.length} 字",
+                        "${sec.content.length} 字",
                         null,
                         listOf(
                             LazyField(
@@ -1037,14 +1032,13 @@ class CodeEditorActivity : AppCompatActivity() {
         val relLevelMap = distinctLevels.withIndex().associate { (idx, rawLv) -> rawLv to (idx + 1) }
         val items = headings.map { h ->
             val relLv = relLevelMap[h.level] ?: 1
-            val indent = if (relLv <= 1) "" else "${"  ".repeat(relLv - 1)}· "
+            val indent = if (relLv <= 1) "" else "${"    ".repeat(relLv - 1)}└ "
             val secChars = (h.endOffset - h.startOffset).coerceAtLeast(0)
             val charLabel = if (secChars >= 1000) String.format("%.1fK 字", secChars / 1000f) else "$secChars 字"
-            val lvTag = if (distinctLevels.size > 1) "${MarkdownEditorSupport.relativeLevelLabel(relLv)} · " else ""
             PickerItem(
                 id = h.index.toString(),
                 title = "$indent${h.title}",
-                subtitle = "${lvTag}第 ${h.lineNumber} 行 · 约 $charLabel"
+                subtitle = "第 ${h.lineNumber} 行 · 约 $charLabel"
             )
         }
         val byIndex = headings.associateBy { it.index.toString() }
@@ -1053,7 +1047,7 @@ class CodeEditorActivity : AppCompatActivity() {
             for (rawLv in distinctLevels) {
                 val relLv = relLevelMap[rawLv] ?: 1
                 val cnt = headings.count { it.level == rawLv }
-                val label = "${MarkdownEditorSupport.relativeLevelLabel(relLv)} ($cnt)"
+                val label = "${"#".repeat(relLv)} ($cnt)"
                 chips.add(label to { item -> byIndex[item.id]?.level == rawLv })
             }
         }
@@ -1094,22 +1088,22 @@ class CodeEditorActivity : AppCompatActivity() {
     ) {
         val actions = distinctLevels.map { rawLv ->
             val relLv = relLevelMap[rawLv] ?: 1
-            val relLabel = MarkdownEditorSupport.relativeLevelLabel(relLv)
+            val relMark = "#".repeat(relLv)
             val cnt = headings.count { it.level <= rawLv }
-            SheetAction("按${relLabel}标题分段", "将长文档拆为 $cnt 个可折叠章节卡片逐段编辑") {
+            SheetAction("按 $relMark 分段", "将长文档拆为 $cnt 个可折叠章节卡片逐段编辑") {
                 flushVisualEdits()
                 mdSplitLevel = rawLv
-                mdSplitRelLabel = relLabel
+                mdSplitRelLabel = relMark
                 mdSplitExpandedIdx = 0
                 mdSplitPendingScrollIdx = 0
                 buildVisualSections("")
                 updateMetaBar()
-                toast("已按${relLabel}标题分段（共 ${mdSplitSections.size} 段）")
+                toast("已按 $relMark 分段（共 ${mdSplitSections.size} 段）")
             }
         }
         VaultSheets.actionList(
             ctx = this,
-            title = "按几级标题分割文档",
+            title = "按标题层级分割文档",
             actions = actions
         )
     }
