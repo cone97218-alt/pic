@@ -77,6 +77,11 @@ class CodeEditorActivity : AppCompatActivity() {
     private var activeMdEdit: EditText? = null
     private var newlyAddedKey: String? = null
     private var customPreviewAction: (() -> Unit)? = null
+    private var mdSplitLevel: Int = 0
+    private val mdSplitSections = mutableListOf<MarkdownEditorSupport.MdSection>()
+    private var mdSplitExpandedIdx: Int = 0
+    private var mdSplitPendingScrollIdx: Int = -1
+    private val mdSplitCardViews = mutableMapOf<Int, View>()
 
     private class LazyField(
         val hint: String,
@@ -115,6 +120,7 @@ class CodeEditorActivity : AppCompatActivity() {
             binding.btnEditorAdd.setOnClickListener { onMetaAddClicked() }
         }
 
+        binding.btnEditorOutline.setOnClickListener { openMdOutlineSheet() }
         binding.btnEditorClose.setOnClickListener { confirmExit() }
         binding.btnEditorPreview.setOnClickListener {
             val custom = customPreviewAction
@@ -354,8 +360,13 @@ class CodeEditorActivity : AppCompatActivity() {
 
     private fun toggleMdPreviewMode() {
         if (!showingMdPreview) {
-            val targetEt = activeMdEdit ?: findActiveMultiEditText() ?: findFirstMultiEditInVisual()
-            val text = targetEt?.text?.toString() ?: plainText
+            flushVisualEdits()
+            val text = if (isDocComponent && parsedRoot == null) {
+                if (showingRawMode) binding.etCodeContent.text?.toString() ?: plainText else plainText
+            } else {
+                val targetEt = activeMdEdit ?: findActiveMultiEditText() ?: findFirstMultiEditInVisual()
+                targetEt?.text?.toString() ?: plainText
+            }
             hideKeyboard()
             binding.layoutMdToolbar.visibility = View.GONE
             binding.layoutEditorFind.visibility = View.GONE
@@ -590,6 +601,19 @@ class CodeEditorActivity : AppCompatActivity() {
                 (module == MODULE_CHARACTER && (root.optJSONObject("data") ?: root).optJSONObject("character_book") != null)
             )
         binding.btnEditorAdd.visibility = if (canAdd) View.VISIBLE else View.GONE
+        val canOutline = customPreviewAction == null && (
+            isDocComponent ||
+                (itemType.isNotEmpty() && itemType != ITEM_THEME_CSS) ||
+                showingMdPreview
+            )
+        binding.btnEditorOutline.visibility = if (canOutline) View.VISIBLE else View.GONE
+        if (canOutline) {
+            binding.btnEditorOutline.text = if (mdSplitLevel > 0 && !showingRawMode && !showingMdPreview) {
+                "目录·H$mdSplitLevel"
+            } else {
+                "目录"
+            }
+        }
     }
 
     private fun onMetaAddClicked() {
@@ -767,11 +791,207 @@ class CodeEditorActivity : AppCompatActivity() {
     }
 
     private fun buildPlainVisual(box: LinearLayout, title: String, isMarkdown: Boolean = false) {
+        mdSplitCardViews.clear()
+        if (isMarkdown && mdSplitLevel > 0) {
+            val split = MarkdownEditorSupport.splitByHeadingLevel(plainText, mdSplitLevel)
+            mdSplitSections.clear()
+            mdSplitSections.addAll(split)
+            if (mdSplitSections.size <= 1) {
+                mdSplitLevel = 0
+            } else {
+                val expandIdx = mdSplitExpandedIdx.coerceIn(0, mdSplitSections.lastIndex)
+                for (i in mdSplitSections.indices) {
+                    val sec = mdSplitSections[i]
+                    val badge = if (sec.level > 0) "H${sec.level}" else "前言"
+                    val beforeCount = box.childCount
+                    addEntryCard(
+                        box,
+                        sec.title,
+                        "${sec.content.length} 字",
+                        badge,
+                        listOf(
+                            LazyField(
+                                "",
+                                { mdSplitSections.getOrNull(i)?.content ?: "" },
+                                { next ->
+                                    if (i in mdSplitSections.indices) {
+                                        mdSplitSections[i].content = next
+                                        plainText = mdSplitSections.joinToString("") { it.content }
+                                        totalChars = plainText.length
+                                    }
+                                },
+                                mono = false,
+                                minLines = 12
+                            )
+                        ),
+                        expanded = (i == expandIdx),
+                        preview = sec.content.replace(Regex("^#+\\s*"), "")
+                    )
+                    if (box.childCount > beforeCount) {
+                        mdSplitCardViews[i] = box.getChildAt(box.childCount - 1)
+                    }
+                }
+                val scrollIdx = mdSplitPendingScrollIdx
+                if (scrollIdx >= 0) {
+                    mdSplitPendingScrollIdx = -1
+                    mdSplitCardViews[scrollIdx]?.let { card ->
+                        binding.scrollVisualEditor.post {
+                            binding.scrollVisualEditor.smoothScrollTo(0, (card.top - dp(8)).coerceAtLeast(0))
+                        }
+                    }
+                }
+                return
+            }
+        }
         addEntryCard(
             box, title, "${plainText.length} 字", null,
             listOf(LazyField("", { plainText }, { plainText = it }, mono = !isMarkdown, minLines = if (isMarkdown) 20 else 16)),
             expanded = true
         )
+    }
+
+    private fun getCurrentOutlineText(): Pair<String, EditText?> {
+        if (showingMdPreview) {
+            val txt = if (isDocComponent && parsedRoot == null) plainText
+            else (activeMdEdit ?: findFirstMultiEditInVisual())?.text?.toString() ?: plainText
+            return txt to null
+        }
+        if (showingRawMode) {
+            return (binding.etCodeContent.text?.toString() ?: plainText) to binding.etCodeContent
+        }
+        if (isDocComponent && parsedRoot == null && mdSplitLevel > 0) {
+            flushVisualEdits()
+            return plainText to null
+        }
+        val targetEt = activeMdEdit ?: findActiveMultiEditText() ?: findFirstMultiEditInVisual()
+        return (targetEt?.text?.toString() ?: plainText) to targetEt
+    }
+
+    private fun openMdOutlineSheet() {
+        val (text, targetEt) = getCurrentOutlineText()
+        val headings = MarkdownEditorSupport.extractHeadings(text)
+        val canSplit = isDocComponent && parsedRoot == null && !showingRawMode && !showingMdPreview
+
+        if (headings.isEmpty()) {
+            if (mdSplitLevel > 0 && canSplit) {
+                mdSplitLevel = 0
+                buildVisualSections("")
+                updateMetaBar()
+            }
+            toast("当前文档暂无 # 标题（可用工具栏 H 插入）")
+            return
+        }
+
+        val distinctLevels = headings.map { it.level }.distinct().sorted()
+        val items = headings.map { h ->
+            val indent = "  ".repeat((h.level - 1).coerceAtLeast(0))
+            val secChars = (h.endOffset - h.startOffset).coerceAtLeast(0)
+            val charLabel = if (secChars >= 1000) String.format("%.1fK 字", secChars / 1000f) else "$secChars 字"
+            PickerItem(
+                id = h.index.toString(),
+                title = "${indent}H${h.level}  ${h.title}",
+                subtitle = "第 ${h.lineNumber} 行 · 约 $charLabel"
+            )
+        }
+        val byIndex = headings.associateBy { it.index.toString() }
+        val chips = mutableListOf<Pair<String, (PickerItem) -> Boolean>>("全部 (${headings.size})" to { true })
+        if (distinctLevels.size > 1) {
+            for (lv in distinctLevels) {
+                val cnt = headings.count { it.level == lv }
+                chips.add("H$lv ($cnt)" to { item -> byIndex[item.id]?.level == lv })
+            }
+        }
+
+        val headerAct: Pair<String, () -> Unit>? = if (canSplit) {
+            if (mdSplitLevel > 0) {
+                "恢复全文" to {
+                    flushVisualEdits()
+                    mdSplitLevel = 0
+                    mdSplitExpandedIdx = 0
+                    buildVisualSections("")
+                    updateMetaBar()
+                    toast("已恢复全文编辑")
+                }
+            } else {
+                "按标题分段" to { showSplitByHeadingSheet(headings) }
+            }
+        } else null
+
+        VaultSheets.searchablePicker(
+            ctx = this,
+            title = "文档目录 (${headings.size})",
+            items = items,
+            searchHint = "搜索标题...",
+            headerAction = headerAct,
+            filterChips = chips
+        ) { picked ->
+            val h = byIndex[picked.id] ?: return@searchablePicker
+            jumpToMdHeading(h, targetEt)
+        }
+    }
+
+    private fun showSplitByHeadingSheet(headings: List<MarkdownEditorSupport.MdHeading>) {
+        val levels = headings.map { it.level }.distinct().sorted()
+        val actions = levels.map { lv ->
+            val cnt = headings.count { it.level <= lv }
+            val hashes = "#".repeat(lv)
+            val label = when (lv) {
+                1 -> "按一级标题 ($hashes) 分段"
+                2 -> "按二级标题 ($hashes) 分段"
+                3 -> "按三级标题 ($hashes) 分段"
+                else -> "按 $lv 级标题 ($hashes) 分段"
+            }
+            SheetAction(label, "将长文档拆为 $cnt 个可折叠章节卡片逐段编辑") {
+                flushVisualEdits()
+                mdSplitLevel = lv
+                mdSplitExpandedIdx = 0
+                mdSplitPendingScrollIdx = 0
+                buildVisualSections("")
+                updateMetaBar()
+                toast("已按 H$lv 分段（共 ${mdSplitSections.size} 段）")
+            }
+        }
+        VaultSheets.actionList(
+            ctx = this,
+            title = "按几级标题分割文档",
+            actions = actions
+        )
+    }
+
+    private fun jumpToMdHeading(h: MarkdownEditorSupport.MdHeading, targetEt: EditText?) {
+        if (showingMdPreview) {
+            val tag = "md_heading_${h.index}"
+            val v = binding.containerMdPreview.findViewWithTag<View>(tag)
+            if (v != null) {
+                binding.scrollMdPreview.post {
+                    binding.scrollMdPreview.smoothScrollTo(0, (v.top - dp(12)).coerceAtLeast(0))
+                }
+            }
+            return
+        }
+        if (isDocComponent && parsedRoot == null && !showingRawMode && mdSplitLevel > 0) {
+            var cursor = 0
+            var foundIdx = 0
+            for (i in mdSplitSections.indices) {
+                val end = cursor + mdSplitSections[i].content.length
+                if (h.startOffset in cursor until end) {
+                    foundIdx = i
+                    break
+                }
+                cursor = end
+            }
+            flushVisualEdits()
+            mdSplitExpandedIdx = foundIdx
+            mdSplitPendingScrollIdx = foundIdx
+            buildVisualSections("")
+            return
+        }
+        val et = targetEt ?: return
+        val maxLen = et.text?.length ?: 0
+        val pos = h.startOffset.coerceIn(0, maxLen)
+        et.requestFocus()
+        et.setSelection(pos)
+        scrollMatchIntoView(et, pos)
     }
 
     /** Theme: CSS first (unescaped), colours collapsed below. */

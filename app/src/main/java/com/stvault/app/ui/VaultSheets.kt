@@ -440,6 +440,7 @@ object VaultSheets {
         selectedId: String? = null,
         searchHint: String = "搜索名称...",
         headerAction: Pair<String, () -> Unit>? = null,
+        filterChips: List<Pair<String, (PickerItem) -> Boolean>> = emptyList(),
         onPicked: (PickerItem) -> Unit
     ) {
         val (sheet, root) = createSheet(ctx)
@@ -481,6 +482,8 @@ object VaultSheets {
         root.addView(etSearch)
 
         val filtered = items.toMutableList()
+        var activeChipIdx = 0
+        var searchQuery = ""
         class PickerVH(val box: LinearLayout, val tvTitle: TextView, val tvSub: TextView) : RecyclerView.ViewHolder(box)
         val adapter = object : RecyclerView.Adapter<PickerVH>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PickerVH {
@@ -530,6 +533,61 @@ object VaultSheets {
             override fun getItemCount(): Int = filtered.size
         }
 
+        fun applyFilter() {
+            val pred = filterChips.getOrNull(activeChipIdx)?.second
+            filtered.clear()
+            for (it in items) {
+                if (pred != null && !pred(it)) continue
+                if (searchQuery.isNotEmpty() &&
+                    !it.title.lowercase().contains(searchQuery) &&
+                    !it.subtitle.lowercase().contains(searchQuery)
+                ) continue
+                filtered.add(it)
+            }
+            adapter.notifyDataSetChanged()
+        }
+
+        if (filterChips.isNotEmpty()) {
+            val chipScroll = HorizontalScrollView(ctx).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(ctx, 8)
+                }
+            }
+            val chipRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            val chipViews = mutableListOf<TextView>()
+            fun refreshChips() {
+                chipViews.forEachIndexed { idx, tv ->
+                    val on = idx == activeChipIdx
+                    tv.setBackgroundResource(if (on) R.drawable.bg_pill_active else R.drawable.bg_pill_accent)
+                    tv.setTextColor(col(ctx, if (on) R.color.on_accent else R.color.text_muted))
+                    tv.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+                }
+            }
+            filterChips.forEachIndexed { idx, (label, _) ->
+                val tv = TextView(ctx).apply {
+                    text = label
+                    textSize = 11.5f
+                    setPadding(dp(ctx, 11), dp(ctx, 5), dp(ctx, 11), dp(ctx, 5))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(ctx, 6)
+                    }
+                    setOnClickListener {
+                        if (activeChipIdx != idx) {
+                            activeChipIdx = idx
+                            refreshChips()
+                            applyFilter()
+                        }
+                    }
+                }
+                chipViews.add(tv)
+                chipRow.addView(tv)
+            }
+            refreshChips()
+            chipScroll.addView(chipRow)
+            root.addView(chipScroll)
+        }
+
         val maxListH = (ctx.resources.displayMetrics.heightPixels * 0.48f).toInt()
         val rv = RecyclerView(ctx).apply {
             layoutManager = LinearLayoutManager(ctx)
@@ -545,13 +603,8 @@ object VaultSheets {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                val q = s?.toString()?.trim()?.lowercase().orEmpty()
-                filtered.clear()
-                if (q.isEmpty()) filtered.addAll(items)
-                else filtered.addAll(items.filter {
-                    it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q)
-                })
-                adapter.notifyDataSetChanged()
+                searchQuery = s?.toString()?.trim()?.lowercase().orEmpty()
+                applyFilter()
             }
         })
 

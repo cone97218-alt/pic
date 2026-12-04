@@ -281,6 +281,20 @@
             android:textSize="11sp" />
 
         <TextView
+            android:id="@+id/btnEditorOutline"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="8dp"
+            android:text="目录"
+            android:textColor="@color/text_primary"
+            android:textSize="11.5sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/btnEditorAdd"
             android:layout_width="wrap_content"
             android:layout_height="match_parent"

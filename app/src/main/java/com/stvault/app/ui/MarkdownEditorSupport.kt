@@ -690,6 +690,105 @@ object MarkdownEditorSupport {
 
     // ==================== NATIVE MARKDOWN PREVIEW RENDERER ====================
 
+    data class MdHeading(
+        val index: Int,
+        val level: Int,
+        val title: String,
+        val lineNumber: Int,
+        val startOffset: Int,
+        val endOffset: Int
+    )
+
+    data class MdSection(
+        val level: Int,
+        val title: String,
+        var content: String
+    )
+
+    /**
+     * Extracts all Markdown ATX headings (`#` .. `######`) outside fenced code blocks,
+     * with exact character offsets and section end offsets for jumping & splitting.
+     */
+    fun extractHeadings(markdown: String): List<MdHeading> {
+        if (markdown.isEmpty()) return emptyList()
+        val rawList = mutableListOf<MdHeading>()
+        var offset = 0
+        var lineNo = 1
+        var inFence = false
+        var fenceChar = '`'
+        val len = markdown.length
+        while (offset <= len) {
+            val nl = markdown.indexOf('\n', offset)
+            val lineEnd = if (nl < 0) len else nl
+            val line = markdown.substring(offset, lineEnd).trimEnd('\r')
+            val trimmedStart = line.trimStart()
+            if (trimmedStart.startsWith("```") || trimmedStart.startsWith("~~~")) {
+                val fc = trimmedStart[0]
+                if (!inFence) {
+                    inFence = true
+                    fenceChar = fc
+                } else if (fc == fenceChar) {
+                    inFence = false
+                }
+            } else if (!inFence) {
+                val hm = RE_HEADING_PREFIX.matcher(line)
+                if (hm.find()) {
+                    val level = hm.group(1)?.length ?: 1
+                    val cleanTitle = line.substring(hm.end())
+                        .trim()
+                        .replace(Regex("\\s+#+\\s*$"), "")
+                        .ifBlank { "无标题" }
+                    rawList.add(
+                        MdHeading(
+                            index = rawList.size,
+                            level = level,
+                            title = cleanTitle,
+                            lineNumber = lineNo,
+                            startOffset = offset,
+                            endOffset = len
+                        )
+                    )
+                }
+            }
+            if (nl < 0) break
+            offset = nl + 1
+            lineNo++
+        }
+        if (rawList.isEmpty()) return emptyList()
+        return rawList.mapIndexed { idx, h ->
+            var end = len
+            for (j in idx + 1 until rawList.size) {
+                if (rawList[j].level <= h.level) {
+                    end = rawList[j].startOffset
+                    break
+                }
+            }
+            h.copy(endOffset = end)
+        }
+    }
+
+    /**
+     * Losslessly splits a long Markdown document into editable sections by headings
+     * whose level is `<= maxLevel`. Joining all sections with `""` reproduces the exact original text.
+     */
+    fun splitByHeadingLevel(markdown: String, maxLevel: Int): List<MdSection> {
+        val headings = extractHeadings(markdown).filter { it.level <= maxLevel }
+        if (headings.isEmpty()) {
+            return listOf(MdSection(level = 0, title = "全文", content = markdown))
+        }
+        val sections = mutableListOf<MdSection>()
+        val firstStart = headings.first().startOffset
+        if (firstStart > 0) {
+            sections.add(MdSection(level = 0, title = "前言 / 开头", content = markdown.substring(0, firstStart)))
+        }
+        for (i in headings.indices) {
+            val h = headings[i]
+            val end = if (i + 1 < headings.size) headings[i + 1].startOffset else markdown.length
+            sections.add(MdSection(level = h.level, title = h.title, content = markdown.substring(h.startOffset, end)))
+        }
+        return sections
+    }
+
     fun renderPreview(ctx: Context, container: LinearLayout, markdown: String) {
         container.removeAllViews()
         val p = palette(ctx)
@@ -710,6 +809,7 @@ object MarkdownEditorSupport {
 
         val lines = markdown.replace("\r\n", "\n").split("\n")
         var i = 0
+        var previewHeadingIdx = 0
         val paraBuf = StringBuilder()
 
         fun flushParagraph() {
@@ -814,7 +914,9 @@ object MarkdownEditorSupport {
                     4 -> 14.5f
                     else -> 13.5f
                 }
+                val hTag = "md_heading_${previewHeadingIdx++}"
                 container.addView(TextView(ctx).apply {
+                    tag = hTag
                     text = renderInline(headingText, p)
                     setTextColor(p.heading)
                     textSize = sizeSp
