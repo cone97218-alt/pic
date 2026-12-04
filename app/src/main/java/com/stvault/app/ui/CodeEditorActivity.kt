@@ -321,6 +321,11 @@ class CodeEditorActivity : AppCompatActivity() {
             }
             buildVisualSections("")
             updateMetaBar()
+            val canMdPreview = customPreviewAction == null &&
+                ((isDocComponent && parsedRoot == null) || (itemType.isNotEmpty() && itemType != ITEM_THEME_CSS))
+            if (canMdPreview && getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE).getBoolean("md_default_preview", false)) {
+                toggleMdPreviewMode(preserveScroll = false)
+            }
         }
     }
 
@@ -358,8 +363,30 @@ class CodeEditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun toggleMdPreviewMode() {
+    private fun readScrollRatio(sv: android.widget.ScrollView): Float {
+        val child = sv.getChildAt(0) ?: return 0f
+        val maxScroll = (child.height - sv.height).coerceAtLeast(0)
+        if (maxScroll <= 0) return 0f
+        return (sv.scrollY.toFloat() / maxScroll.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun applyScrollRatio(sv: android.widget.ScrollView, ratio: Float) {
+        if (ratio <= 0f) {
+            sv.post { sv.scrollTo(0, 0) }
+            return
+        }
+        sv.post {
+            val child = sv.getChildAt(0) ?: return@post
+            val maxScroll = (child.height - sv.height).coerceAtLeast(0)
+            val targetY = (maxScroll * ratio).toInt().coerceIn(0, maxScroll)
+            sv.scrollTo(0, targetY)
+        }
+    }
+
+    private fun toggleMdPreviewMode(preserveScroll: Boolean = true) {
         if (!showingMdPreview) {
+            val editSv = if (showingRawMode) binding.scrollRawEditor else binding.scrollVisualEditor
+            val scrollRatio = if (preserveScroll) readScrollRatio(editSv) else 0f
             flushVisualEdits()
             val text = if (isDocComponent && parsedRoot == null) {
                 if (showingRawMode) binding.etCodeContent.text?.toString() ?: plainText else plainText
@@ -377,21 +404,24 @@ class CodeEditorActivity : AppCompatActivity() {
             binding.scrollVisualEditor.visibility = View.GONE
             binding.scrollRawEditor.visibility = View.GONE
             binding.scrollMdPreview.visibility = View.VISIBLE
-            binding.scrollMdPreview.scrollTo(0, 0)
+            applyScrollRatio(binding.scrollMdPreview, scrollRatio)
             binding.btnEditorPreview.text = "编辑"
             updateMetaBar()
         } else {
+            val scrollRatio = if (preserveScroll) readScrollRatio(binding.scrollMdPreview) else 0f
             showingMdPreview = false
             binding.scrollMdPreview.visibility = View.GONE
-            if (showingRawMode) {
-                binding.scrollRawEditor.visibility = View.VISIBLE
-            } else {
-                binding.scrollVisualEditor.visibility = View.VISIBLE
+            val targetSv = if (showingRawMode) binding.scrollRawEditor else binding.scrollVisualEditor
+            targetSv.visibility = View.VISIBLE
+            if (!showingRawMode) {
                 val restoreEt = activeMdEdit ?: findFirstMultiEditInVisual()
                 if (restoreEt != null && (itemType.isNotEmpty() || isDocComponent)) {
-                    setActiveMdEdit(restoreEt)
+                    activeMdEdit = restoreEt
+                    binding.layoutMdToolbar.visibility = View.VISIBLE
+                    updateMdToolbarHistoryState()
                 }
             }
+            applyScrollRatio(targetSv, scrollRatio)
             binding.btnEditorPreview.text = "预览"
             updateMetaBar()
         }

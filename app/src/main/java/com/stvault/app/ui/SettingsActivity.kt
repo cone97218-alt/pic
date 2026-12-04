@@ -119,6 +119,11 @@ class SettingsActivity : AppCompatActivity() {
             prefs.edit().putBoolean(UxHelpers.PREF_HAPTIC_ENABLED, isChecked).apply()
             if (isChecked) UxHelpers.hapticTick(v)
         }
+        binding.swMdDefaultPreview.isChecked = prefs.getBoolean("md_default_preview", false)
+        binding.swMdDefaultPreview.setOnCheckedChangeListener { v, isChecked ->
+            UxHelpers.hapticTick(v)
+            prefs.edit().putBoolean("md_default_preview", isChecked).apply()
+        }
         binding.swGroupThemeVariants.isChecked = prefs.getBoolean("group_theme_variants", true)
         binding.swGroupThemeVariants.setOnCheckedChangeListener { _, isChecked ->
             prefs.edit().putBoolean("group_theme_variants", isChecked).apply()
