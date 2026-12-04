@@ -401,9 +401,9 @@ class CodeEditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderPreviewAsync(text: String, scrollRatio: Float) {
-        val hash = text.hashCode()
-        val len = text.length
+    private fun renderPreviewAsync(markdown: String, scrollRatio: Float) {
+        val hash = markdown.hashCode()
+        val len = markdown.length
         if (len == cachedPreviewTextLen && hash == cachedPreviewTextHash && renderedPreviewBlockCount > 0 && binding.containerMdPreview.childCount > 0) {
             // Instant 0ms cache hit when content didn't change
             if (scrollRatio > 0f && renderedPreviewBlockCount < cachedPreviewBlocks.size) {
@@ -428,7 +428,7 @@ class CodeEditorActivity : AppCompatActivity() {
 
         previewRenderJob = lifecycleScope.launch {
             val blocks = withContext(Dispatchers.Default) {
-                MarkdownEditorSupport.parsePreviewBlocks(text)
+                MarkdownEditorSupport.parsePreviewBlocks(markdown)
             }
             if (isFinishing || isDestroyed || myGen != previewRenderGen || !showingMdPreview) return@launch
             cachedPreviewBlocks = blocks
@@ -437,10 +437,11 @@ class CodeEditorActivity : AppCompatActivity() {
             renderedPreviewBlockCount = 0
             binding.containerMdPreview.removeAllViews()
 
+            val minInit = 20.coerceAtMost(blocks.size)
             val initialCount = if (scrollRatio > 0.05f) {
-                ((blocks.size * scrollRatio).toInt() + 14).coerceIn(20, blocks.size)
+                ((blocks.size * scrollRatio).toInt() + 14).coerceIn(minInit, blocks.size)
             } else {
-                20.coerceAtMost(blocks.size)
+                minInit
             }
             MarkdownEditorSupport.appendPreviewBlocks(
                 this@CodeEditorActivity,
