@@ -77,11 +77,19 @@ class CodeEditorActivity : AppCompatActivity() {
     private var activeMdEdit: EditText? = null
     private var newlyAddedKey: String? = null
     private var customPreviewAction: (() -> Unit)? = null
+    private var visualSectionsBuilt: Boolean = false
     private var mdSplitLevel: Int = 0
+    private var mdSplitRelLabel: String = ""
     private val mdSplitSections = mutableListOf<MarkdownEditorSupport.MdSection>()
     private var mdSplitExpandedIdx: Int = 0
     private var mdSplitPendingScrollIdx: Int = -1
     private val mdSplitCardViews = mutableMapOf<Int, View>()
+    private var previewRenderJob: Job? = null
+    private var cachedPreviewBlocks: List<MarkdownEditorSupport.PreviewBlock> = emptyList()
+    private var cachedPreviewTextHash: Int = 0
+    private var cachedPreviewTextLen: Int = -1
+    private var renderedPreviewBlockCount: Int = 0
+    private var previewRenderGen: Int = 0
 
     private class LazyField(
         val hint: String,
@@ -319,12 +327,22 @@ class CodeEditorActivity : AppCompatActivity() {
                 binding.btnEditorPreview.visibility = View.VISIBLE
                 binding.btnEditorModeToggle.visibility = View.GONE
             }
-            buildVisualSections("")
-            updateMetaBar()
             val canMdPreview = customPreviewAction == null &&
                 ((isDocComponent && parsedRoot == null) || (itemType.isNotEmpty() && itemType != ITEM_THEME_CSS))
-            if (canMdPreview && getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE).getBoolean("md_default_preview", false)) {
+            val defaultPreview = canMdPreview &&
+                getSharedPreferences("st_vault_prefs", Context.MODE_PRIVATE).getBoolean("md_default_preview", false)
+            if (defaultPreview && isDocComponent && parsedRoot == null) {
+                // Lazy-skip building huge EditText on open so 140k+ notes jump straight into preview instantly
+                visualSectionsBuilt = false
+                updateMetaBar()
                 toggleMdPreviewMode(preserveScroll = false)
+            } else {
+                buildVisualSections("")
+                visualSectionsBuilt = true
+                updateMetaBar()
+                if (defaultPreview) {
+                    toggleMdPreviewMode(preserveScroll = false)
+                }
             }
         }
     }
@@ -383,11 +401,103 @@ class CodeEditorActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderPreviewAsync(text: String, scrollRatio: Float) {
+        val hash = text.hashCode()
+        val len = text.length
+        if (len == cachedPreviewTextLen && hash == cachedPreviewTextHash && renderedPreviewBlockCount > 0 && binding.containerMdPreview.childCount > 0) {
+            // Instant 0ms cache hit when content didn't change
+            if (scrollRatio > 0f && renderedPreviewBlockCount < cachedPreviewBlocks.size) {
+                val targetBlock = (cachedPreviewBlocks.size * scrollRatio).toInt().coerceIn(0, cachedPreviewBlocks.size)
+                ensurePreviewRenderedUpTo((targetBlock + 12).coerceAtMost(cachedPreviewBlocks.size))
+            }
+            applyScrollRatio(binding.scrollMdPreview, scrollRatio)
+            return
+        }
+
+        previewRenderJob?.cancel()
+        val myGen = ++previewRenderGen
+        renderedPreviewBlockCount = 0
+        cachedPreviewBlocks = emptyList()
+        binding.containerMdPreview.removeAllViews()
+        binding.containerMdPreview.addView(TextView(this).apply {
+            text = "正在排版预览..."
+            setTextColor(col(R.color.text_muted))
+            textSize = 13f
+            setPadding(0, dp(16), 0, dp(16))
+        })
+
+        previewRenderJob = lifecycleScope.launch {
+            val blocks = withContext(Dispatchers.Default) {
+                MarkdownEditorSupport.parsePreviewBlocks(text)
+            }
+            if (isFinishing || isDestroyed || myGen != previewRenderGen || !showingMdPreview) return@launch
+            cachedPreviewBlocks = blocks
+            cachedPreviewTextHash = hash
+            cachedPreviewTextLen = len
+            renderedPreviewBlockCount = 0
+            binding.containerMdPreview.removeAllViews()
+
+            val initialCount = if (scrollRatio > 0.05f) {
+                ((blocks.size * scrollRatio).toInt() + 14).coerceIn(20, blocks.size)
+            } else {
+                20.coerceAtMost(blocks.size)
+            }
+            MarkdownEditorSupport.appendPreviewBlocks(
+                this@CodeEditorActivity,
+                binding.containerMdPreview,
+                blocks,
+                0,
+                initialCount
+            )
+            renderedPreviewBlockCount = initialCount
+            applyScrollRatio(binding.scrollMdPreview, scrollRatio)
+
+            if (renderedPreviewBlockCount < blocks.size) {
+                scheduleNextPreviewChunk(myGen)
+            }
+        }
+    }
+
+    private fun scheduleNextPreviewChunk(gen: Int) {
+        binding.containerMdPreview.post {
+            if (isFinishing || isDestroyed || gen != previewRenderGen || !showingMdPreview) return@post
+            val blocks = cachedPreviewBlocks
+            if (renderedPreviewBlockCount >= blocks.size) return@post
+            val nextEnd = (renderedPreviewBlockCount + 24).coerceAtMost(blocks.size)
+            MarkdownEditorSupport.appendPreviewBlocks(
+                this,
+                binding.containerMdPreview,
+                blocks,
+                renderedPreviewBlockCount,
+                nextEnd
+            )
+            renderedPreviewBlockCount = nextEnd
+            if (renderedPreviewBlockCount < blocks.size) {
+                scheduleNextPreviewChunk(gen)
+            }
+        }
+    }
+
+    private fun ensurePreviewRenderedUpTo(targetCount: Int) {
+        val blocks = cachedPreviewBlocks
+        val safeEnd = targetCount.coerceAtMost(blocks.size)
+        if (renderedPreviewBlockCount < safeEnd) {
+            MarkdownEditorSupport.appendPreviewBlocks(
+                this,
+                binding.containerMdPreview,
+                blocks,
+                renderedPreviewBlockCount,
+                safeEnd
+            )
+            renderedPreviewBlockCount = safeEnd
+        }
+    }
+
     private fun toggleMdPreviewMode(preserveScroll: Boolean = true) {
         if (!showingMdPreview) {
             val editSv = if (showingRawMode) binding.scrollRawEditor else binding.scrollVisualEditor
-            val scrollRatio = if (preserveScroll) readScrollRatio(editSv) else 0f
-            flushVisualEdits()
+            val scrollRatio = if (preserveScroll && visualSectionsBuilt) readScrollRatio(editSv) else 0f
+            if (visualSectionsBuilt) flushVisualEdits()
             val text = if (isDocComponent && parsedRoot == null) {
                 if (showingRawMode) binding.etCodeContent.text?.toString() ?: plainText else plainText
             } else {
@@ -399,19 +509,24 @@ class CodeEditorActivity : AppCompatActivity() {
             binding.layoutEditorFind.visibility = View.GONE
             binding.layoutEditorReplace.visibility = View.GONE
             binding.btnToggleReplace.setTextColor(col(R.color.text_muted))
-            MarkdownEditorSupport.renderPreview(this, binding.containerMdPreview, text)
             showingMdPreview = true
             binding.scrollVisualEditor.visibility = View.GONE
             binding.scrollRawEditor.visibility = View.GONE
             binding.scrollMdPreview.visibility = View.VISIBLE
-            applyScrollRatio(binding.scrollMdPreview, scrollRatio)
             binding.btnEditorPreview.text = "编辑"
             updateMetaBar()
+            renderPreviewAsync(text, scrollRatio)
         } else {
             val scrollRatio = if (preserveScroll) readScrollRatio(binding.scrollMdPreview) else 0f
             showingMdPreview = false
+            previewRenderGen++
+            previewRenderJob?.cancel()
             binding.scrollMdPreview.visibility = View.GONE
             val targetSv = if (showingRawMode) binding.scrollRawEditor else binding.scrollVisualEditor
+            if (!showingRawMode && !visualSectionsBuilt) {
+                buildVisualSections("")
+                visualSectionsBuilt = true
+            }
             targetSv.visibility = View.VISIBLE
             if (!showingRawMode) {
                 val restoreEt = activeMdEdit ?: findFirstMultiEditInVisual()
@@ -639,7 +754,7 @@ class CodeEditorActivity : AppCompatActivity() {
         binding.btnEditorOutline.visibility = if (canOutline) View.VISIBLE else View.GONE
         if (canOutline) {
             binding.btnEditorOutline.text = if (mdSplitLevel > 0 && !showingRawMode && !showingMdPreview) {
-                "目录·H$mdSplitLevel"
+                "目录·${mdSplitRelLabel.ifBlank { "分段" }}"
             } else {
                 "目录"
             }
@@ -828,11 +943,16 @@ class CodeEditorActivity : AppCompatActivity() {
             mdSplitSections.addAll(split)
             if (mdSplitSections.size <= 1) {
                 mdSplitLevel = 0
+                mdSplitRelLabel = ""
             } else {
+                val distinctSecLevels = mdSplitSections.map { it.level }.filter { it > 0 }.distinct().sorted()
+                val secRelMap = distinctSecLevels.withIndex().associate { (idx, raw) -> raw to (idx + 1) }
                 val expandIdx = mdSplitExpandedIdx.coerceIn(0, mdSplitSections.lastIndex)
                 for (i in mdSplitSections.indices) {
                     val sec = mdSplitSections[i]
-                    val badge = if (sec.level > 0) "H${sec.level}" else "前言"
+                    val badge = if (sec.level > 0) {
+                        MarkdownEditorSupport.relativeLevelLabel(secRelMap[sec.level] ?: 1)
+                    } else "前言"
                     val beforeCount = box.childCount
                     addEntryCard(
                         box,
@@ -913,22 +1033,27 @@ class CodeEditorActivity : AppCompatActivity() {
         }
 
         val distinctLevels = headings.map { it.level }.distinct().sorted()
+        val relLevelMap = distinctLevels.withIndex().associate { (idx, rawLv) -> rawLv to (idx + 1) }
         val items = headings.map { h ->
-            val indent = "  ".repeat((h.level - 1).coerceAtLeast(0))
+            val relLv = relLevelMap[h.level] ?: 1
+            val indent = if (relLv <= 1) "" else "${"  ".repeat(relLv - 1)}· "
             val secChars = (h.endOffset - h.startOffset).coerceAtLeast(0)
             val charLabel = if (secChars >= 1000) String.format("%.1fK 字", secChars / 1000f) else "$secChars 字"
+            val lvTag = if (distinctLevels.size > 1) "${MarkdownEditorSupport.relativeLevelLabel(relLv)} · " else ""
             PickerItem(
                 id = h.index.toString(),
-                title = "${indent}H${h.level}  ${h.title}",
-                subtitle = "第 ${h.lineNumber} 行 · 约 $charLabel"
+                title = "$indent${h.title}",
+                subtitle = "${lvTag}第 ${h.lineNumber} 行 · 约 $charLabel"
             )
         }
         val byIndex = headings.associateBy { it.index.toString() }
         val chips = mutableListOf<Pair<String, (PickerItem) -> Boolean>>("全部 (${headings.size})" to { true })
         if (distinctLevels.size > 1) {
-            for (lv in distinctLevels) {
-                val cnt = headings.count { it.level == lv }
-                chips.add("H$lv ($cnt)" to { item -> byIndex[item.id]?.level == lv })
+            for (rawLv in distinctLevels) {
+                val relLv = relLevelMap[rawLv] ?: 1
+                val cnt = headings.count { it.level == rawLv }
+                val label = "${MarkdownEditorSupport.relativeLevelLabel(relLv)} ($cnt)"
+                chips.add(label to { item -> byIndex[item.id]?.level == rawLv })
             }
         }
 
@@ -937,13 +1062,14 @@ class CodeEditorActivity : AppCompatActivity() {
                 "恢复全文" to {
                     flushVisualEdits()
                     mdSplitLevel = 0
+                    mdSplitRelLabel = ""
                     mdSplitExpandedIdx = 0
                     buildVisualSections("")
                     updateMetaBar()
                     toast("已恢复全文编辑")
                 }
             } else {
-                "按标题分段" to { showSplitByHeadingSheet(headings) }
+                "按标题分段" to { showSplitByHeadingSheet(headings, distinctLevels, relLevelMap) }
             }
         } else null
 
@@ -960,25 +1086,24 @@ class CodeEditorActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSplitByHeadingSheet(headings: List<MarkdownEditorSupport.MdHeading>) {
-        val levels = headings.map { it.level }.distinct().sorted()
-        val actions = levels.map { lv ->
-            val cnt = headings.count { it.level <= lv }
-            val hashes = "#".repeat(lv)
-            val label = when (lv) {
-                1 -> "按一级标题 ($hashes) 分段"
-                2 -> "按二级标题 ($hashes) 分段"
-                3 -> "按三级标题 ($hashes) 分段"
-                else -> "按 $lv 级标题 ($hashes) 分段"
-            }
-            SheetAction(label, "将长文档拆为 $cnt 个可折叠章节卡片逐段编辑") {
+    private fun showSplitByHeadingSheet(
+        headings: List<MarkdownEditorSupport.MdHeading>,
+        distinctLevels: List<Int>,
+        relLevelMap: Map<Int, Int>
+    ) {
+        val actions = distinctLevels.map { rawLv ->
+            val relLv = relLevelMap[rawLv] ?: 1
+            val relLabel = MarkdownEditorSupport.relativeLevelLabel(relLv)
+            val cnt = headings.count { it.level <= rawLv }
+            SheetAction("按${relLabel}标题分段", "将长文档拆为 $cnt 个可折叠章节卡片逐段编辑") {
                 flushVisualEdits()
-                mdSplitLevel = lv
+                mdSplitLevel = rawLv
+                mdSplitRelLabel = relLabel
                 mdSplitExpandedIdx = 0
                 mdSplitPendingScrollIdx = 0
                 buildVisualSections("")
                 updateMetaBar()
-                toast("已按 H$lv 分段（共 ${mdSplitSections.size} 段）")
+                toast("已按${relLabel}标题分段（共 ${mdSplitSections.size} 段）")
             }
         }
         VaultSheets.actionList(
@@ -991,10 +1116,20 @@ class CodeEditorActivity : AppCompatActivity() {
     private fun jumpToMdHeading(h: MarkdownEditorSupport.MdHeading, targetEt: EditText?) {
         if (showingMdPreview) {
             val tag = "md_heading_${h.index}"
-            val v = binding.containerMdPreview.findViewWithTag<View>(tag)
-            if (v != null) {
+            var v = binding.containerMdPreview.findViewWithTag<View>(tag)
+            if (v == null && cachedPreviewBlocks.isNotEmpty()) {
+                val blockIdx = cachedPreviewBlocks.indexOfFirst {
+                    it is MarkdownEditorSupport.PreviewBlock.Heading && it.headingIndex == h.index
+                }
+                if (blockIdx >= 0) {
+                    ensurePreviewRenderedUpTo((blockIdx + 12).coerceAtMost(cachedPreviewBlocks.size))
+                    v = binding.containerMdPreview.findViewWithTag<View>(tag)
+                }
+            }
+            val targetView = v
+            if (targetView != null) {
                 binding.scrollMdPreview.post {
-                    binding.scrollMdPreview.smoothScrollTo(0, (v.top - dp(12)).coerceAtLeast(0))
+                    binding.scrollMdPreview.smoothScrollTo(0, (targetView.top - dp(12)).coerceAtLeast(0))
                 }
             }
             return

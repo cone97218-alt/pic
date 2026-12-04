@@ -568,6 +568,8 @@ object MarkdownEditorSupport {
         val oldSpans = s.getSpans(0, s.length, MdSpan::class.java)
         for (sp in oldSpans) s.removeSpan(sp)
         if (s.isEmpty()) return
+        // Skip expensive full-document regex spans on huge notes (e.g. 100k+ chars) so typing/opening stays instant
+        if (s.length > 80_000) return
 
         val p = palette(ctx)
         val text = s.toString()
@@ -576,6 +578,25 @@ object MarkdownEditorSupport {
             if (start in 0 until end && end <= s.length) {
                 s.setSpan(what, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
+        }
+
+        // For medium-large notes (35k~80k), highlight headings only for fast navigation without lag
+        if (s.length > 35_000) {
+            val hm = RE_HEADING_LINE.matcher(text)
+            while (hm.find()) {
+                val level = hm.group(1)?.length ?: 1
+                val scale = when (level) {
+                    1 -> 1.16f
+                    2 -> 1.10f
+                    3 -> 1.05f
+                    else -> 1.02f
+                }
+                span(MdStyleSpan(Typeface.BOLD), hm.start(), hm.end())
+                span(MdSizeSpan(scale), hm.start(), hm.end())
+                span(MdColorSpan(p.syntaxDim), hm.start(1), hm.end(1))
+                span(MdColorSpan(p.heading), hm.start(2), hm.end(2))
+            }
+            return
         }
 
         // Track fenced code blocks so we don't highlight markdown inside them
@@ -787,6 +808,325 @@ object MarkdownEditorSupport {
             sections.add(MdSection(level = h.level, title = h.title, content = markdown.substring(h.startOffset, end)))
         }
         return sections
+    }
+
+    fun relativeLevelLabel(relLevel: Int): String = when (relLevel) {
+        1 -> "一级"
+        2 -> "二级"
+        3 -> "三级"
+        4 -> "四级"
+        5 -> "五级"
+        6 -> "六级"
+        else -> "${relLevel}级"
+    }
+
+    sealed class PreviewBlock {
+        data class Empty(val msg: String = "（空白内容）") : PreviewBlock()
+        data class Heading(val headingIndex: Int, val level: Int, val text: String) : PreviewBlock()
+        data class Paragraph(val text: String) : PreviewBlock()
+        data class Code(val lang: String, val code: String) : PreviewBlock()
+        data class Quote(val text: String) : PreviewBlock()
+        object Hr : PreviewBlock()
+        data class Table(val headers: List<String>, val rows: List<List<String>>) : PreviewBlock()
+        data class ListItem(val indentSpaces: Int, val marker: String, val text: String) : PreviewBlock()
+    }
+
+    /**
+     * Pure CPU parser safe to run on `Dispatchers.Default`.
+     * Merges consecutive short plain paragraphs into ~1000-char chunks so 140k+ char notes
+     * create ~150 TextViews instead of 4000+ Views, dramatically cutting layout time.
+     */
+    fun parsePreviewBlocks(markdown: String): List<PreviewBlock> {
+        if (markdown.isBlank()) return listOf(PreviewBlock.Empty())
+        val blocks = mutableListOf<PreviewBlock>()
+        val lines = markdown.replace("\r\n", "\n").split("\n")
+        var i = 0
+        var headingIdx = 0
+        val paraBuf = StringBuilder()
+
+        fun flushParagraph() {
+            if (paraBuf.isEmpty()) return
+            val raw = paraBuf.toString().trim('\n')
+            paraBuf.setLength(0)
+            if (raw.isNotEmpty()) {
+                val prev = blocks.lastOrNull()
+                if (prev is PreviewBlock.Paragraph && prev.text.length + raw.length <= 1000) {
+                    blocks[blocks.lastIndex] = PreviewBlock.Paragraph(prev.text + "\n\n" + raw)
+                } else {
+                    blocks.add(PreviewBlock.Paragraph(raw))
+                }
+            }
+        }
+
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trim()
+
+            if (trimmed.isEmpty()) {
+                flushParagraph()
+                i++
+                continue
+            }
+
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                flushParagraph()
+                val fence = if (trimmed.startsWith("```")) "```" else "~~~"
+                val lang = trimmed.removePrefix(fence).trim()
+                val codeLines = mutableListOf<String>()
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith(fence)) {
+                    codeLines.add(lines[i])
+                    i++
+                }
+                if (i < lines.size) i++
+                blocks.add(PreviewBlock.Code(lang, codeLines.joinToString("\n")))
+                continue
+            }
+
+            if (RE_HR_LINE.matcher(line).matches()) {
+                flushParagraph()
+                blocks.add(PreviewBlock.Hr)
+                i++
+                continue
+            }
+
+            val hm = RE_HEADING_PREFIX.matcher(line)
+            if (hm.find()) {
+                flushParagraph()
+                val level = hm.group(1)?.length ?: 1
+                val headingText = line.substring(hm.end()).trim()
+                blocks.add(PreviewBlock.Heading(headingIdx++, level, headingText))
+                i++
+                continue
+            }
+
+            if (trimmed.startsWith(">")) {
+                flushParagraph()
+                val quoteLines = mutableListOf<String>()
+                while (i < lines.size && lines[i].trim().startsWith(">")) {
+                    quoteLines.add(lines[i].trim().removePrefix(">").removePrefix(" "))
+                    i++
+                }
+                blocks.add(PreviewBlock.Quote(quoteLines.joinToString("\n")))
+                continue
+            }
+
+            if (line.contains("|") && i + 1 < lines.size && isTableSeparator(lines[i + 1])) {
+                flushParagraph()
+                val headerCells = splitTableRow(line)
+                i += 2
+                val bodyRows = mutableListOf<List<String>>()
+                while (i < lines.size && lines[i].contains("|") && lines[i].trim().isNotEmpty()) {
+                    bodyRows.add(splitTableRow(lines[i]))
+                    i++
+                }
+                blocks.add(PreviewBlock.Table(headerCells, bodyRows))
+                continue
+            }
+
+            val tm = RE_TASK_PREFIX.matcher(line)
+            val bm = RE_BULLET_PREFIX.matcher(line)
+            val nm = RE_NUM_PREFIX.matcher(line)
+            if (tm.matches() || bm.matches() || nm.matches()) {
+                flushParagraph()
+                val (indentSpaces, marker, content) = when {
+                    tm.matches() -> {
+                        val checked = tm.group(2)?.equals("x", ignoreCase = true) == true
+                        Triple(tm.group(1).orEmpty().length, if (checked) "☑" else "☐", tm.group(3).orEmpty())
+                    }
+                    bm.matches() -> {
+                        val depth = bm.group(1).orEmpty().length / 2
+                        val dot = if (depth % 2 == 0) "•" else "◦"
+                        Triple(bm.group(1).orEmpty().length, dot, bm.group(3).orEmpty())
+                    }
+                    else -> {
+                        Triple(nm.group(1).orEmpty().length, "${nm.group(2)}.", nm.group(3).orEmpty())
+                    }
+                }
+                blocks.add(PreviewBlock.ListItem(indentSpaces, marker, content))
+                i++
+                continue
+            }
+
+            if (paraBuf.isNotEmpty()) paraBuf.append('\n')
+            paraBuf.append(line)
+            if (paraBuf.length >= 1000) flushParagraph()
+            i++
+        }
+        flushParagraph()
+        return blocks
+    }
+
+    /** Appends blocks `[startIdx, endIdx)` into [container] on the UI thread. */
+    fun appendPreviewBlocks(
+        ctx: Context,
+        container: LinearLayout,
+        blocks: List<PreviewBlock>,
+        startIdx: Int,
+        endIdx: Int
+    ) {
+        val p = palette(ctx)
+        val textPrimary = ContextCompat.getColor(ctx, R.color.text_primary)
+        val textMuted = ContextCompat.getColor(ctx, R.color.text_muted)
+        val d = ctx.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        val safeEnd = endIdx.coerceAtMost(blocks.size)
+        for (idx in startIdx until safeEnd) {
+            when (val b = blocks[idx]) {
+                is PreviewBlock.Empty -> {
+                    container.addView(TextView(ctx).apply {
+                        text = b.msg
+                        setTextColor(textMuted)
+                        textSize = 13.5f
+                        setPadding(0, dp(12), 0, dp(12))
+                    })
+                }
+                is PreviewBlock.Paragraph -> {
+                    container.addView(TextView(ctx).apply {
+                        text = renderInline(b.text, p)
+                        setTextColor(textPrimary)
+                        textSize = 14.5f
+                        setLineSpacing(dp(4).toFloat(), 1.12f)
+                        setTextIsSelectable(true)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                    })
+                }
+                is PreviewBlock.Code -> {
+                    val blockBox = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = GradientDrawable().apply {
+                            setColor(p.codeBg)
+                            cornerRadius = dp(10).toFloat()
+                        }
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(2); bottomMargin = dp(10) }
+                    }
+                    if (b.lang.isNotEmpty()) {
+                        blockBox.addView(TextView(ctx).apply {
+                            text = b.lang
+                            setTextColor(textMuted)
+                            textSize = 10.5f
+                            typeface = Typeface.MONOSPACE
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = dp(4) }
+                        })
+                    }
+                    val hsv = HorizontalScrollView(ctx).apply { isHorizontalScrollBarEnabled = true }
+                    hsv.addView(TextView(ctx).apply {
+                        text = b.code
+                        setTextColor(p.codeText)
+                        textSize = 12.5f
+                        typeface = Typeface.MONOSPACE
+                        setLineSpacing(dp(2).toFloat(), 1.05f)
+                        setTextIsSelectable(true)
+                    })
+                    blockBox.addView(hsv)
+                    container.addView(blockBox)
+                }
+                is PreviewBlock.Hr -> {
+                    container.addView(View(ctx).apply {
+                        setBackgroundColor(p.hr)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                        ).apply { topMargin = dp(8); bottomMargin = dp(10) }
+                    })
+                }
+                is PreviewBlock.Heading -> {
+                    val sizeSp = when (b.level) {
+                        1 -> 20f
+                        2 -> 17.5f
+                        3 -> 15.5f
+                        4 -> 14.5f
+                        else -> 13.5f
+                    }
+                    container.addView(TextView(ctx).apply {
+                        tag = "md_heading_${b.headingIndex}"
+                        text = renderInline(b.text, p)
+                        setTextColor(p.heading)
+                        textSize = sizeSp
+                        setTypeface(null, Typeface.BOLD)
+                        setTextIsSelectable(true)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            topMargin = if (b.level <= 2) dp(12) else dp(8)
+                            bottomMargin = dp(5)
+                        }
+                    })
+                    if (b.level == 1) {
+                        container.addView(View(ctx).apply {
+                            setBackgroundColor(p.tableBorder)
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                            ).apply { bottomMargin = dp(8) }
+                        })
+                    }
+                }
+                is PreviewBlock.Quote -> {
+                    val qRow = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        background = GradientDrawable().apply {
+                            setColor(p.quoteBg)
+                            cornerRadius = dp(6).toFloat()
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(2); bottomMargin = dp(8) }
+                    }
+                    qRow.addView(View(ctx).apply {
+                        setBackgroundColor(p.quoteBar)
+                        layoutParams = LinearLayout.LayoutParams(dp(3), ViewGroup.LayoutParams.MATCH_PARENT)
+                    })
+                    qRow.addView(TextView(ctx).apply {
+                        text = renderInline(b.text, p)
+                        setTextColor(p.quote)
+                        textSize = 13.5f
+                        setLineSpacing(dp(3).toFloat(), 1.1f)
+                        setPadding(dp(10), dp(7), dp(10), dp(7))
+                        setTextIsSelectable(true)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    container.addView(qRow)
+                }
+                is PreviewBlock.Table -> {
+                    container.addView(buildTableView(ctx, b.headers, b.rows, p, textPrimary, ::dp))
+                }
+                is PreviewBlock.ListItem -> {
+                    val row = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.TOP
+                        val leftPad = dp((b.indentSpaces / 2).coerceAtMost(4) * 14 + 2)
+                        setPadding(leftPad, dp(2), 0, dp(3))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
+                    }
+                    row.addView(TextView(ctx).apply {
+                        text = b.marker
+                        setTextColor(p.listBullet)
+                        textSize = 14f
+                        setTypeface(null, Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(8) }
+                    })
+                    row.addView(TextView(ctx).apply {
+                        text = renderInline(b.text, p)
+                        setTextColor(textPrimary)
+                        textSize = 14.5f
+                        setLineSpacing(dp(3).toFloat(), 1.1f)
+                        setTextIsSelectable(true)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    container.addView(row)
+                }
+            }
+        }
     }
 
     fun renderPreview(ctx: Context, container: LinearLayout, markdown: String) {
