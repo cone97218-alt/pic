@@ -807,8 +807,8 @@ class CodeEditorActivity : AppCompatActivity() {
                     addEntryCard(
                         box,
                         sec.title,
-                        "${sec.content.length} 字",
-                        badge,
+                        "$badge · ${sec.content.length} 字",
+                        null,
                         listOf(
                             LazyField(
                                 "",

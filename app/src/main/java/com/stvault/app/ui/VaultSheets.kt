@@ -12,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -559,7 +560,10 @@ object VaultSheets {
             fun refreshChips() {
                 chipViews.forEachIndexed { idx, tv ->
                     val on = idx == activeChipIdx
-                    tv.setBackgroundResource(if (on) R.drawable.bg_pill_active else R.drawable.bg_pill_accent)
+                    tv.background = GradientDrawable().apply {
+                        cornerRadius = dp(ctx, 14).toFloat()
+                        setColor(col(ctx, if (on) R.color.accent else R.color.surface_2))
+                    }
                     tv.setTextColor(col(ctx, if (on) R.color.on_accent else R.color.text_muted))
                     tv.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
                 }
