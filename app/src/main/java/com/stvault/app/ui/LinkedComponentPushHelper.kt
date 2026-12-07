@@ -100,7 +100,10 @@ object LinkedComponentPushHelper {
                                         val linked = if (c.type == "helper" && hostThemeName.isNotEmpty()) {
                                             listOf(hostThemeName)
                                         } else emptyList()
-                                        bridge.enqueueOutbox(c.type, c.name, c.fileName, f.readBytes(), linkedThemes = linked)
+                                        val topTags = if (c.type == "helper") {
+                                            c.categories.map { it.substringBefore('/').trim() }.filter { it.isNotBlank() && it != "待整理" }.distinct()
+                                        } else emptyList()
+                                        bridge.enqueueOutbox(c.type, c.name, c.fileName, f.readBytes(), tags = topTags, linkedThemes = linked)
                                         count++
                                     }
                                 }

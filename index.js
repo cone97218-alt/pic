@@ -6,7 +6,7 @@
 (function () {
     'use strict';
 
-    const BRIDGE_VERSION = 'v1.17.32.1';
+    const BRIDGE_VERSION = 'v1.17.33';
     const DISPLAY_NAME = '酒馆匣互联';
     const CANDIDATE_PORTS = [8796, 8797, 8798, 8799, 8800];
     // Stay safely within Tauri Android IPC argument size limit (~100-128 KB)
@@ -1210,10 +1210,64 @@
                 }
                 if (!incoming.length) throw new Error('无效的酒馆助手脚本数据');
 
+                const targetFolder = asArray(item.tags)
+                    .map(t => normalizeHelperFolderTag(String(t || '').split('/')[0]))
+                    .find(Boolean) || '';
+
+                const sameScript = (a, b) => a && b && a.type !== 'folder' && (
+                    (a.id && b.id && a.id === b.id) || (a.name && b.name && a.name === b.name)
+                );
+
                 const mergeTrees = (existing) => {
-                    const next = Array.isArray(existing) ? existing.slice() : [];
+                    const next = Array.isArray(existing) ? existing.map(t => (t && t.type === 'folder' && Array.isArray(t.scripts)) ? Object.assign({}, t, { scripts: t.scripts.slice() }) : t) : [];
                     for (const inc of incoming) {
-                        const hitIdx = next.findIndex(t => t && ((t.id && t.id === inc.id) || (t.type === inc.type && t.name && t.name === inc.name)));
+                        if (inc.type === 'folder') {
+                            const hitIdx = next.findIndex(t => t && ((t.id && t.id === inc.id) || (t.type === 'folder' && t.name && t.name === inc.name)));
+                            if (hitIdx >= 0) next[hitIdx] = Object.assign({}, next[hitIdx], inc, { id: next[hitIdx].id || inc.id });
+                            else next.push(inc);
+                            continue;
+                        }
+                        if (targetFolder) {
+                            // Remove any root-level duplicate so the script cleanly lives in its target folder
+                            const rootDupIdx = next.findIndex(t => sameScript(t, inc));
+                            const rootPrev = rootDupIdx >= 0 ? next.splice(rootDupIdx, 1)[0] : null;
+                            let folder = next.find(t => t && t.type === 'folder' && normalizeHelperFolderTag(t.name) === targetFolder);
+                            if (!folder) {
+                                folder = {
+                                    type: 'folder',
+                                    enabled: true,
+                                    name: targetFolder,
+                                    id: makeUuid('thf'),
+                                    icon: 'fa-solid fa-folder',
+                                    scripts: []
+                                };
+                                next.push(folder);
+                            }
+                            if (!Array.isArray(folder.scripts)) folder.scripts = [];
+                            const inFolderIdx = folder.scripts.findIndex(s => sameScript(s, inc));
+                            if (inFolderIdx >= 0) {
+                                const prev = folder.scripts[inFolderIdx];
+                                folder.scripts[inFolderIdx] = Object.assign({}, prev, inc, { id: prev.id || inc.id });
+                            } else {
+                                folder.scripts.push(rootPrev ? Object.assign({}, rootPrev, inc, { id: rootPrev.id || inc.id }) : inc);
+                            }
+                            continue;
+                        }
+                        // No folder tag: update in-place inside an existing folder if already organized there
+                        let updatedInFolder = false;
+                        for (const node of next) {
+                            if (node && node.type === 'folder' && Array.isArray(node.scripts)) {
+                                const sIdx = node.scripts.findIndex(s => sameScript(s, inc));
+                                if (sIdx >= 0) {
+                                    const prev = node.scripts[sIdx];
+                                    node.scripts[sIdx] = Object.assign({}, prev, inc, { id: prev.id || inc.id });
+                                    updatedInFolder = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (updatedInFolder) continue;
+                        const hitIdx = next.findIndex(t => sameScript(t, inc));
                         if (hitIdx >= 0) next[hitIdx] = Object.assign({}, next[hitIdx], inc, { id: next[hitIdx].id || inc.id });
                         else next.push(inc);
                     }

@@ -3548,7 +3548,10 @@ class MainActivity : AppCompatActivity() {
                         val f = libRepo.getComponentFile(comp)
                         if (f.exists()) f.readBytes() else null
                     }
-                    if (bytes != null) enqueueToTavernBridge(comp.type, comp.name, comp.fileName, bytes)
+                    val topTags = if (comp.type == "helper") {
+                        comp.categories.map { it.substringBefore('/').trim() }.filter { it.isNotBlank() && it != "待整理" }.distinct()
+                    } else emptyList()
+                    if (bytes != null) enqueueToTavernBridge(comp.type, comp.name, comp.fileName, bytes, topTags)
                     else toast("找不到组件文件")
                 }
             })
@@ -4240,7 +4243,10 @@ class MainActivity : AppCompatActivity() {
                         }
                         val f = libRepo.getComponentFile(comp)
                         if (f.exists()) {
-                            bridge.enqueueOutbox(comp.type, comp.name, comp.fileName, f.readBytes())
+                            val topTags = if (comp.type == "helper") {
+                                comp.categories.map { it.substringBefore('/').trim() }.filter { it.isNotBlank() && it != "待整理" }.distinct()
+                            } else emptyList()
+                            bridge.enqueueOutbox(comp.type, comp.name, comp.fileName, f.readBytes(), topTags)
                             cnt++
                         }
                     }
