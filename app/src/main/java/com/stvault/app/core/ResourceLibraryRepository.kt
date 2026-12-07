@@ -1621,8 +1621,12 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         return ScanResult(scanned, matched, newUrls, dups)
     }
 
-    fun importWorldBookFromText(rawText: String, fileName: String): Triple<WorldBookRecord?, Boolean, Int> =
-        importWorldBookText(rawText, fileName)
+    fun importWorldBookFromText(
+        rawText: String,
+        fileName: String,
+        allowEmpty: Boolean = false
+    ): Triple<WorldBookRecord?, Boolean, Int> =
+        importWorldBookText(rawText, fileName, allowEmpty = allowEmpty)
 
     fun scanWorldBooksLocalDir(
         rootDir: File,
@@ -1663,10 +1667,11 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         rawText: String,
         fileName: String,
         originCardId: String = "",
-        originCardName: String = ""
+        originCardName: String = "",
+        allowEmpty: Boolean = false
     ): Triple<WorldBookRecord?, Boolean, Int> {
-        if (!WorldBookParser.isWorldBookJson(rawText)) return Triple(null, false, 0)
-        val parsed = WorldBookParser.parse(rawText, fileName.substringBeforeLast('.'))
+        if (!WorldBookParser.isWorldBookJson(rawText, allowEmpty = allowEmpty)) return Triple(null, false, 0)
+        val parsed = WorldBookParser.parse(rawText, fileName.substringBeforeLast('.'), allowEmpty = allowEmpty)
             ?: return Triple(null, false, 0)
         val bytes = rawText.trim().toByteArray(Charsets.UTF_8)
         val contentHash = sha256Short(bytes)

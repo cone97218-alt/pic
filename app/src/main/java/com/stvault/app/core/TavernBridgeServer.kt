@@ -164,7 +164,15 @@ class TavernBridgeServer(private val manager: TavernBridgeManager) {
                     val params = req.optJSONObject("params") ?: JSONObject()
                     val toolName = params.optString("name", "")
                     val args = params.optJSONObject("arguments") ?: JSONObject()
-                    val toolOut = manager.handleToolCall(toolName, args)
+                    val toolOut = try {
+                        manager.handleToolCall(toolName, args)
+                    } catch (e: Exception) {
+                        manager.recordDiag("工具 $toolName 异常：${e.message}")
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("error", e.message ?: "internal_error")
+                        }
+                    }
                     val isErr = !toolOut.optBoolean("ok", true)
                     jsonRpcResult(idVal, JSONObject().apply {
                         put("content", JSONArray().put(JSONObject().apply {
@@ -220,7 +228,8 @@ class TavernBridgeServer(private val manager: TavernBridgeManager) {
 
         addTool("stvault_ping", "Ping stvault local bridge")
         addTool("stvault_sync_inventory", "Sync installed resource names from Tavern",
-            "themes" to "array", "characters" to "array", "worldbooks" to "array", "presets" to "array")
+            "themes" to "array", "characters" to "array", "worldbooks" to "array", "presets" to "array",
+            "backgrounds" to "array", "helpers" to "array")
         addTool("stvault_outbox_list", "List items queued to install into Tavern")
         addTool("stvault_outbox_fetch", "Fetch base64 chunk of an outbox item",
             "id" to "string", "offset" to "integer", "length" to "integer")
@@ -228,16 +237,17 @@ class TavernBridgeServer(private val manager: TavernBridgeManager) {
         addTool("stvault_pull_poll", "Check if user requested pulling from Tavern")
         addTool("stvault_pull_done", "Report pull completion", "summary" to "string")
         addTool("stvault_push_begin", "Start chunked upload to stvault",
-            "kind" to "string", "fileName" to "string", "bytes" to "integer")
+            "kind" to "string", "fileName" to "string", "bytes" to "integer", "tags" to "array", "single" to "boolean")
         addTool("stvault_push_chunk", "Send chunk of upload",
             "opId" to "string", "index" to "integer", "data" to "string")
         addTool("stvault_push_end", "Finish upload and ingest", "opId" to "string")
         addTool("stvault_push_fast", "Single-shot fast upload for items <= 512KB",
-            "kind" to "string", "fileName" to "string", "data" to "string", "tags" to "array")
+            "kind" to "string", "fileName" to "string", "data" to "string", "tags" to "array", "single" to "boolean")
         addTool("stvault_push_batch", "Batch upload multiple small items in one round-trip",
             "items" to "array")
         addTool("stvault_sync_theme_tags", "Bidirectional sync of theme tags between st-theme-companion and stvault",
-            "mode" to "string", "tagPaths" to "array", "themeTags" to "object")
+            "mode" to "string", "tagPaths" to "array", "themeTags" to "object",
+            "backgroundBindings" to "object", "backgroundFolders" to "object", "ackedBgRenames" to "array")
         return arr
     }
 

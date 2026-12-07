@@ -645,6 +645,92 @@
         }
     }
 
+    function sanitizeFileStem(raw, fallback) {
+        const cleaned = String(raw || '').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim();
+        return cleaned || fallback || 'item';
+    }
+
+    function normalizeHelperFolderTag(raw) {
+        return String(raw || '').trim().replace(/[\\/／>]+/g, '-').replace(/\s+/g, ' ').trim();
+    }
+
+    function fetchStHelperScripts() {
+        let trees = [];
+        try {
+            const th = mainWin.TavernHelper;
+            if (th && typeof th.getScriptTrees === 'function') {
+                trees = asArray(th.getScriptTrees({ type: 'global' }));
+            }
+        } catch (_) {}
+        if (!trees.length) {
+            try {
+                const ctx = contextApi();
+                const extSet = ctx.extensionSettings || ctx.extension_settings || {};
+                const thSet = extSet['tavern_helper'] || extSet['JS-Slash-Runner'] || extSet['TavernHelper'] || null;
+                if (thSet && typeof thSet === 'object') {
+                    trees = betterArray(thSet.script_trees, betterArray(thSet.scriptTrees, thSet.scripts));
+                }
+            } catch (_) {}
+        }
+
+        const out = [];
+        const usedFileNames = new Set();
+        let seq = 0;
+
+        function walk(nodes, topFolder) {
+            for (const rawNode of asArray(nodes)) {
+                const node = asObject(rawNode);
+                if (!node) continue;
+                if (node.type === 'folder' && Array.isArray(node.scripts)) {
+                    const folderName = topFolder || normalizeHelperFolderTag(node.name || '');
+                    walk(node.scripts, folderName);
+                    continue;
+                }
+                if (node.type === 'script' || node.content != null || node.code != null || node.script != null) {
+                    seq++;
+                    const name = String(node.name || node.scriptName || ('helper_' + seq)).trim();
+                    const id = String(node.id || '').trim();
+                    const folder = topFolder || '';
+                    const payload = {
+                        type: 'script',
+                        enabled: typeof node.enabled === 'boolean' ? node.enabled : (typeof node.disabled === 'boolean' ? !node.disabled : true),
+                        name,
+                        id: id || ('th-' + seq),
+                        content: String(node.content != null ? node.content : (node.code != null ? node.code : (node.script != null ? node.script : ''))),
+                        info: String(node.info != null ? node.info : (node.description != null ? node.description : '')),
+                        button: (node.button && typeof node.button === 'object') ? node.button : { enabled: true, buttons: [] },
+                        data: (node.data && typeof node.data === 'object' && !Array.isArray(node.data)) ? node.data : {},
+                        export_with: (node.export_with && typeof node.export_with === 'object') ? node.export_with : { data: true, button: true }
+                    };
+                    let stem = sanitizeFileStem(name, 'helper_' + seq);
+                    let fileName = stem + '.json';
+                    if (usedFileNames.has(fileName.toLowerCase())) {
+                        const suffix = folder ? ('_' + sanitizeFileStem(folder, 'dir')) : ('_' + seq);
+                        fileName = stem + suffix + '.json';
+                        let dupIdx = 2;
+                        while (usedFileNames.has(fileName.toLowerCase())) {
+                            fileName = stem + suffix + '_' + (dupIdx++) + '.json';
+                        }
+                    }
+                    usedFileNames.add(fileName.toLowerCase());
+                    const key = id ? ('id:' + id) : ('idx:' + seq + ':' + name);
+                    out.push({
+                        key,
+                        id,
+                        name,
+                        folder,
+                        tags: folder ? [folder] : [],
+                        fileName,
+                        payload
+                    });
+                }
+            }
+        }
+
+        walk(trees, '');
+        return out;
+    }
+
     async function syncInventory() {
         if (!state.connected) return;
         try {
@@ -657,23 +743,29 @@
             const presets = extractPresetNames(src);
             const characters = chars.map(c => c && (c.name || c.avatar)).filter(Boolean);
             const backgrounds = await fetchStBackgrounds().catch(() => []);
+            const helpers = fetchStHelperScripts().map(h => h.name).filter(Boolean);
 
-            await callTool('stvault_sync_inventory', { themes, characters, worldbooks, presets, backgrounds });
-            setStatus('已连接 · 美化 ' + themes.length + ' · 卡 ' + characters.length + ' · 书 ' + worldbooks.length + ' · 预设 ' + presets.length + ' · 背景 ' + backgrounds.length, 'stv-ok');
-            log('同步清单完成：美化 ' + themes.length + ' · 角色卡 ' + characters.length + ' · 世界书 ' + worldbooks.length + ' · 预设 ' + presets.length + ' · 背景 ' + backgrounds.length);
+            await callTool('stvault_sync_inventory', { themes, characters, worldbooks, presets, backgrounds, helpers });
+            setStatus('已连接 · 美化 ' + themes.length + ' · 卡 ' + characters.length + ' · 书 ' + worldbooks.length + ' · 预设 ' + presets.length + ' · 背景 ' + backgrounds.length + ' · 脚本 ' + helpers.length, 'stv-ok');
+            log('同步清单完成：美化 ' + themes.length + ' · 角色卡 ' + characters.length + ' · 世界书 ' + worldbooks.length + ' · 预设 ' + presets.length + ' · 背景 ' + backgrounds.length + ' · 助手脚本 ' + helpers.length);
         } catch (e) {
             log('同步清单失败：' + (e && e.message ? e.message : String(e)));
         }
     }
 
-    async function pushBytesToVault(kind, fileName, bytes, tags) {
+    async function pushBytesToVault(kind, fileName, bytes, tags, opts) {
         const tagArr = Array.isArray(tags) && tags.length > 0 ? tags : undefined;
+        const single = Boolean(opts && opts.single);
         if (bytes.length <= FAST_LIMIT_BYTES) {
             try {
-                return await callToolWithRetry('stvault_push_fast', { kind, fileName, data: bytesToBase64(bytes), tags: tagArr });
-            } catch (_) {}
+                return await callToolWithRetry('stvault_push_fast', { kind, fileName, data: bytesToBase64(bytes), tags: tagArr, single });
+            } catch (e) {
+                const msg = e && e.message ? e.message : '';
+                if (msg.includes('导入解析失败')) throw e;
+            }
         }
-        const begin = await callToolWithRetry('stvault_push_begin', { kind, fileName, bytes: bytes.length, tags: tagArr });
+        const begin = await callToolWithRetry('stvault_push_begin', { kind, fileName, bytes: bytes.length, tags: tagArr, single });
+        if (!begin || !begin.opId) throw new Error('上传会话创建失败');
         const opId = begin.opId;
         let idx = 0;
         for (let off = 0; off < bytes.length; off += CHUNK_BYTES) {
@@ -681,6 +773,17 @@
             await callToolWithRetry('stvault_push_chunk', { opId, index: idx++, data: bytesToBase64(slice) });
         }
         return callToolWithRetry('stvault_push_end', { opId });
+    }
+
+    function describePushResult(label, name, res, extra) {
+        const st = res && res.status ? String(res.status) : 'imported';
+        const suffix = extra || '';
+        if (st === 'imported') return '已推送并入库' + label + '：' + name + suffix;
+        if (st === 'overwritten') return '已推送并覆盖更新' + label + '：' + name + suffix;
+        if (st === 'unchanged') return '内容一致（无需更新）' + label + '：' + name + suffix;
+        if (st === 'conflict') return '已推送' + label + '（近似名，请到酒馆匣「待确认」处理）：' + name;
+        if (st === 'skipped_embedded') return '已跳过' + label + '（同名角色卡已内嵌）：' + name;
+        return '已推送' + label + '：' + name + suffix;
     }
 
     async function flushBatch(batch) {
@@ -692,7 +795,7 @@
             let ok = 0;
             for (const it of batch) {
                 try {
-                    await pushBytesToVault(it.kind, it.fileName, base64ToBytes(it.data));
+                    await pushBytesToVault(it.kind, it.fileName, base64ToBytes(it.data), it.tags);
                     ok++;
                 } catch (_2) {}
             }
@@ -848,12 +951,22 @@
             await runPool(names, 4, async (name) => {
                 try {
                     const r = await mainFetch('/api/worldinfo/get', { method: 'POST', headers, body: JSON.stringify({ name }) });
-                    if (!r.ok) { failCount++; return; }
+                    if (!r.ok) {
+                        failCount++;
+                        log('世界书读取失败（' + name + '）：HTTP ' + r.status);
+                        return;
+                    }
                     const wb = await r.json();
+                    if (!wb || typeof wb !== 'object') {
+                        failCount++;
+                        log('世界书内容为空（' + name + '）');
+                        return;
+                    }
                     wb.name = wb.name || name;
                     prepared.push({ fileName: name + '.json', bytes: enc.encode(JSON.stringify(wb, null, 2)) });
-                } catch (_) {
+                } catch (e) {
                     failCount++;
+                    log('世界书读取异常（' + name + '）：' + (e && e.message ? e.message : String(e)));
                 }
             });
             totalSent += await pushItemsBatched('worldbook', prepared, '世界书');
@@ -897,6 +1010,16 @@
                     setStatus('推送背景图 ' + doneBgs + '/' + bgs.length, 'stv-ok');
                 }
             });
+        }
+        if (kind === 'all' || kind === 'helper') {
+            const helpers = fetchStHelperScripts();
+            log('读取到酒馆助手脚本 ' + helpers.length + ' 个，极速批量推送中...');
+            const prepared = helpers.map((h) => ({
+                fileName: h.fileName,
+                bytes: enc.encode(JSON.stringify(h.payload, null, 2)),
+                tags: h.tags
+            }));
+            totalSent += await pushItemsBatched('helper', prepared, '助手脚本');
         }
         if (kind === 'theme') {
             // Also push any backgrounds bound to themes so bindings immediately resolve in the App
@@ -1336,20 +1459,21 @@
             const mergedTags = Array.from(new Set([...(companionMap[tName] || []), ...((hit._xia && Array.isArray(hit._xia.tags)) ? hit._xia.tags : [])])).filter(Boolean);
             const copy = Object.assign({}, hit);
             if (mergedTags.length > 0) copy._xia = Object.assign({}, copy._xia || {}, { tags: mergedTags });
-            await pushBytesToVault('theme', tName + '.json', enc.encode(JSON.stringify(copy, null, 2)), mergedTags);
+            const res = await pushBytesToVault('theme', tName + '.json', enc.encode(JSON.stringify(copy, null, 2)), mergedTags, { single: true });
             const boundBg = (companionPayload.backgroundBindings && companionPayload.backgroundBindings[tName])
                 || (hit._xia && typeof hit._xia.bg === 'string' ? hit._xia.bg.trim() : '');
             if (boundBg) {
                 try {
                     const br = await mainFetch('/backgrounds/' + encodeURIComponent(boundBg));
                     if (br.ok) {
-                        await pushBytesToVault('background', boundBg, new Uint8Array(await br.arrayBuffer()));
+                        await pushBytesToVault('background', boundBg, new Uint8Array(await br.arrayBuffer()), undefined, { single: true });
                     }
                 } catch (_) {}
             }
             await syncThemeTagsBidirectional(true);
-            setStatus('已推送美化：' + tName + (boundBg ? '（含绑定背景）' : ''), 'stv-ok');
-            log('单项推送美化成功：' + tName + (boundBg ? ' · 联动背景：' + boundBg : ''));
+            const msg = describePushResult('美化', tName, res, boundBg ? '（含绑定背景）' : '');
+            setStatus(msg, 'stv-ok');
+            log(msg);
             return;
         }
         if (kind === 'character') {
@@ -1364,9 +1488,10 @@
                 method: 'POST', headers, body: JSON.stringify({ format: 'png', avatar_url: hit.avatar })
             });
             if (!r.ok) throw new Error('导出角色卡失败');
-            await pushBytesToVault('character', hit.avatar, new Uint8Array(await r.arrayBuffer()));
-            setStatus('已推送角色卡：' + (hit.name || hit.avatar), 'stv-ok');
-            log('单项推送角色卡成功：' + (hit.name || hit.avatar));
+            const res = await pushBytesToVault('character', hit.avatar, new Uint8Array(await r.arrayBuffer()), undefined, { single: true });
+            const msg = describePushResult('角色卡', hit.name || hit.avatar, res);
+            setStatus(msg, 'stv-ok');
+            log(msg);
             return;
         }
         if (kind === 'worldbook') {
@@ -1375,12 +1500,14 @@
             const name = targetName || names[0];
             if (!name) { log('未找到目标世界书'); return; }
             const r = await mainFetch('/api/worldinfo/get', { method: 'POST', headers, body: JSON.stringify({ name }) });
-            if (!r.ok) throw new Error('读取世界书失败');
+            if (!r.ok) throw new Error('读取世界书失败（HTTP ' + r.status + '）');
             const wb = await r.json();
+            if (!wb || typeof wb !== 'object') throw new Error('世界书内容为空');
             wb.name = wb.name || name;
-            await pushBytesToVault('worldbook', name + '.json', enc.encode(JSON.stringify(wb, null, 2)));
-            setStatus('已推送世界书：' + name, 'stv-ok');
-            log('单项推送世界书成功：' + name);
+            const res = await pushBytesToVault('worldbook', name + '.json', enc.encode(JSON.stringify(wb, null, 2)), undefined, { single: true });
+            const msg = describePushResult('世界书', name, res);
+            setStatus(msg, 'stv-ok');
+            log(msg);
             return;
         }
         if (kind === 'preset') {
@@ -1403,9 +1530,10 @@
                 }
             }
             if (!foundObj) { log('未找到目标预设'); return; }
-            await pushBytesToVault('preset', foundName + '.json', enc.encode(JSON.stringify(foundObj, null, 2)));
-            setStatus('已推送预设：' + foundName, 'stv-ok');
-            log('单项推送预设成功：' + foundName);
+            const res = await pushBytesToVault('preset', foundName + '.json', enc.encode(JSON.stringify(foundObj, null, 2)), undefined, { single: true });
+            const msg = describePushResult('预设', foundName, res);
+            setStatus(msg, 'stv-ok');
+            log(msg);
             return;
         }
         if (kind === 'background') {
@@ -1414,10 +1542,35 @@
             if (!bgName) { log('未找到目标背景图'); return; }
             const r = await mainFetch('/backgrounds/' + encodeURIComponent(bgName));
             if (!r.ok) throw new Error('读取背景图失败');
-            await pushBytesToVault('background', bgName, new Uint8Array(await r.arrayBuffer()));
+            const res = await pushBytesToVault('background', bgName, new Uint8Array(await r.arrayBuffer()), undefined, { single: true });
             await syncThemeTagsBidirectional(true);
-            setStatus('已推送背景：' + bgName, 'stv-ok');
-            log('单项推送背景图成功：' + bgName);
+            const msg = describePushResult('背景', bgName, res);
+            setStatus(msg, 'stv-ok');
+            log(msg);
+            return;
+        }
+        if (kind === 'helper') {
+            const helpers = fetchStHelperScripts();
+            if (!helpers.length) {
+                setStatus('未检测到酒馆助手全局脚本', 'stv-err');
+                log('未检测到酒馆助手全局脚本（请确认已启用酒馆助手）');
+                return;
+            }
+            const hit = targetName
+                ? (helpers.find(h => h.key === targetName || h.id === targetName || h.name === targetName) || null)
+                : helpers[0];
+            if (!hit) { log('未找到目标助手脚本'); return; }
+            const res = await pushBytesToVault(
+                'helper',
+                hit.fileName,
+                enc.encode(JSON.stringify(hit.payload, null, 2)),
+                hit.tags,
+                { single: true }
+            );
+            const tagSuffix = hit.folder ? ('（一级标签：' + hit.folder + '）') : '';
+            const msg = describePushResult('助手脚本', hit.name, res, tagSuffix);
+            setStatus(msg, 'stv-ok');
+            log(msg);
         }
     }
 
@@ -1464,7 +1617,7 @@
         return `
 <div class="inline-drawer">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>酒馆匣互联 <span style="font-weight:normal;opacity:.55;font-size:11px;">v1.15.19</span></b>
+    <b>酒馆匣互联 <span style="font-weight:normal;opacity:.55;font-size:11px;">v1.17.32</span></b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content">
@@ -1495,12 +1648,13 @@
           <div class="stv-btn" id="stv_btn_cur_preset">当前预设</div>
         </div>
         <div class="stv-single-row">
-          <select class="stv-select" id="stv_sel_kind" style="flex:0 0 76px;">
+          <select class="stv-select" id="stv_sel_kind" style="flex:0 0 84px;">
             <option value="theme">美化</option>
             <option value="character">角色卡</option>
             <option value="worldbook">世界书</option>
             <option value="preset">预设</option>
             <option value="background">背景</option>
+            <option value="helper">助手脚本</option>
           </select>
           <select class="stv-select" id="stv_sel_item"><option value="">点击加载...</option></select>
           <div class="stv-btn stv-btn-primary" id="stv_btn_push_one" style="flex:0 0 auto;padding:6px 11px;">推送</div>
@@ -1520,6 +1674,7 @@
             <div class="stv-btn" id="stv_btn_push_wbs">全部世界书</div>
             <div class="stv-btn" id="stv_btn_push_presets">全部预设</div>
             <div class="stv-btn" id="stv_btn_push_bgs">全部背景</div>
+            <div class="stv-btn" id="stv_btn_push_helpers">全部助手脚本</div>
           </div>
         </details>
       </div>
@@ -1538,6 +1693,10 @@
         state.busy = true;
         try {
             await task();
+        } catch (e) {
+            const msg = e && e.message ? e.message : String(e);
+            setStatus('操作失败：' + msg, 'stv-err');
+            log('操作失败：' + msg);
         } finally {
             state.busy = false;
         }
@@ -1550,14 +1709,25 @@
         const kind = selKind.value;
         selItem.innerHTML = '<option value="">加载中...</option>';
         try {
-            let names = [];
+            let entries = [];
             if (kind === 'character') {
                 const chars = await fetchStCharacters();
-                names = chars.filter(c => c && c.avatar).map(c => c.name || c.avatar);
+                entries = chars.filter(c => c && c.avatar).map(c => {
+                    const n = String(c.name || c.avatar);
+                    return { value: n, label: n };
+                });
             } else if (kind === 'background') {
-                names = await fetchStBackgrounds();
+                const bgs = await fetchStBackgrounds();
+                entries = bgs.map(n => ({ value: String(n), label: String(n) }));
+            } else if (kind === 'helper') {
+                const helpers = fetchStHelperScripts();
+                entries = helpers.map(h => ({
+                    value: h.key,
+                    label: h.folder ? ('[' + h.folder + '] ' + h.name) : h.name
+                }));
             } else {
                 const src = await fetchStSettings();
+                let names = [];
                 if (kind === 'theme') {
                     names = asArray(src.themes).map(t => { const o = asObject(t); return o && (o.name || o.theme_name); }).filter(Boolean);
                 } else if (kind === 'worldbook') {
@@ -1565,12 +1735,24 @@
                 } else if (kind === 'preset') {
                     names = extractPresetNames(src);
                 }
+                entries = names.map(n => ({ value: String(n), label: String(n) }));
             }
-            if (!names.length) {
-                selItem.innerHTML = '<option value="">（空）</option>';
+            selItem.innerHTML = '';
+            if (!entries.length) {
+                const emptyOpt = mainDoc.createElement('option');
+                emptyOpt.value = '';
+                emptyOpt.textContent = '（空）';
+                selItem.appendChild(emptyOpt);
                 return;
             }
-            selItem.innerHTML = names.map(n => `<option value="${String(n).replace(/"/g, '&quot;')}">${n}</option>`).join('');
+            const frag = mainDoc.createDocumentFragment();
+            for (const it of entries) {
+                const opt = mainDoc.createElement('option');
+                opt.value = it.value;
+                opt.textContent = it.label;
+                frag.appendChild(opt);
+            }
+            selItem.appendChild(frag);
         } catch (_) {
             selItem.innerHTML = '<option value="">加载失败</option>';
         }
@@ -1646,6 +1828,11 @@
         if (btnBgs) btnBgs.addEventListener('click', () => runExclusive(async () => {
             if (!state.connected) { try { await connect(); } catch (e) { log(e.message); return; } }
             await handlePull('background');
+        }));
+        const btnHelpers = byId('stv_btn_push_helpers');
+        if (btnHelpers) btnHelpers.addEventListener('click', () => runExclusive(async () => {
+            if (!state.connected) { try { await connect(); } catch (e) { log(e.message); return; } }
+            await handlePull('helper');
         }));
         const btnRecv = byId('stv_btn_receive');
         if (btnRecv) btnRecv.addEventListener('click', () => runExclusive(async () => {

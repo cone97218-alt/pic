@@ -280,7 +280,7 @@ class TavernBridgeActivity : AppCompatActivity() {
             ctx = this,
             title = "从酒馆拉取更新",
             actions = listOf(
-                SheetAction("全部拉取", "同步美化、角色卡、世界书与预设，同名自动覆盖") {
+                SheetAction("全部拉取", "同步美化、角色卡、世界书、预设、背景与助手脚本") {
                     bridge.requestPull("all")
                     toast("已发出拉取请求，请切回 TT 酒馆等待自动传输")
                 },
@@ -299,6 +299,14 @@ class TavernBridgeActivity : AppCompatActivity() {
                 SheetAction("仅拉取预设", "同步 TT 中的对话预设") {
                     bridge.requestPull("preset")
                     toast("已请求拉取预设，切回 TT 酒馆即可自动传输")
+                },
+                SheetAction("仅拉取助手脚本", "同步 TT 酒馆助手全局脚本（文件夹作为一级标签）") {
+                    bridge.requestPull("helper")
+                    toast("已请求拉取助手脚本，切回 TT 酒馆即可自动传输")
+                },
+                SheetAction("仅拉取背景", "同步 TT 中的背景图与文件夹标签") {
+                    bridge.requestPull("background")
+                    toast("已请求拉取背景，切回 TT 酒馆即可自动传输")
                 }
             )
         )

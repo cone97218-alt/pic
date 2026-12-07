@@ -5,20 +5,24 @@ import org.json.JSONObject
 
 object WorldBookParser {
 
-    fun isWorldBookJson(rawJson: String): Boolean {
+    fun isWorldBookJson(rawJson: String, allowEmpty: Boolean = false): Boolean {
         val trimmed = rawJson.trim()
         if (!trimmed.startsWith("{")) return false
         return try {
             val root = JSONObject(trimmed)
             val entriesObj = root.optJSONObject("entries")
             val entriesArr = root.optJSONArray("entries")
-            (entriesObj != null && entriesObj.length() > 0) || (entriesArr != null && entriesArr.length() > 0)
+            if (allowEmpty) {
+                entriesObj != null || entriesArr != null
+            } else {
+                (entriesObj != null && entriesObj.length() > 0) || (entriesArr != null && entriesArr.length() > 0)
+            }
         } catch (_: Exception) {
             false
         }
     }
 
-    fun parse(rawJson: String, fallbackName: String): ParsedWorldBook? {
+    fun parse(rawJson: String, fallbackName: String, allowEmpty: Boolean = false): ParsedWorldBook? {
         val trimmed = rawJson.trim()
         if (!trimmed.startsWith("{")) return null
         val root = try {
@@ -26,8 +30,11 @@ object WorldBookParser {
         } catch (_: Exception) {
             return null
         }
+        val entriesObj = root.optJSONObject("entries")
+        val entriesArr = root.optJSONArray("entries")
+        if (entriesObj == null && entriesArr == null) return null
         val entries = parseEntriesFromContainer(root)
-        if (entries.isEmpty()) return null
+        if (!allowEmpty && entries.isEmpty()) return null
         val name = root.optString("name", "").ifBlank { fallbackName }
         return ParsedWorldBook(name = name, entries = entries, rawJson = trimmed)
     }

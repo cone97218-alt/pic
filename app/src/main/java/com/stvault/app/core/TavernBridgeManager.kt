@@ -94,6 +94,7 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
         val fileName: String,
         val totalBytes: Long,
         val tags: List<String> = emptyList(),
+        val single: Boolean = false,
         val chunks: MutableMap<Int, ByteArray> = HashMap()
     )
 
@@ -829,8 +830,9 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 val fileName = args.optString("fileName", "item.json")
                 val totalBytes = args.optLong("bytes", 0L)
                 val tags = readTagsArray(args.optJSONArray("tags"))
+                val single = args.optBoolean("single", false)
                 val opId = "up_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-                uploadSessions[opId] = UploadSession(opId, kind, fileName, totalBytes, tags)
+                uploadSessions[opId] = UploadSession(opId, kind, fileName, totalBytes, tags, single)
                 JSONObject().apply {
                     put("ok", true)
                     put("opId", opId)
@@ -845,8 +847,12 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 if (session == null) {
                     JSONObject().apply { put("ok", false); put("error", "invalid_session") }
                 } else {
-                    session.chunks[index] = Base64.decode(b64, Base64.DEFAULT)
-                    JSONObject().apply { put("ok", true) }
+                    try {
+                        session.chunks[index] = Base64.decode(b64, Base64.DEFAULT)
+                        JSONObject().apply { put("ok", true) }
+                    } catch (_: Exception) {
+                        JSONObject().apply { put("ok", false); put("error", "invalid_base64") }
+                    }
                 }
             }
 
@@ -860,11 +866,25 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                     for (k in session.chunks.keys.sorted()) {
                         session.chunks[k]?.let { baos.write(it) }
                     }
-                    val status = ingestIncomingFromTavern(session.kind, session.fileName, baos.toByteArray(), incomingTags = session.tags)
+                    val status = ingestIncomingFromTavern(
+                        kind = session.kind,
+                        fileName = session.fileName,
+                        bytes = baos.toByteArray(),
+                        incomingTags = session.tags,
+                        skipEmbeddedWorldBook = !session.single
+                    )
                     lastDiagLog = "已接收：${session.fileName} ($status)"
-                    JSONObject().apply {
-                        put("ok", true)
-                        put("status", status)
+                    if (status == "failed" || status == "empty") {
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("status", status)
+                            put("error", "导入解析失败（格式不支持或内容为空）")
+                        }
+                    } else {
+                        JSONObject().apply {
+                            put("ok", true)
+                            put("status", status)
+                        }
                     }
                 }
             }
@@ -874,12 +894,35 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 val fileName = args.optString("fileName", "item.json")
                 val b64 = args.optString("data", "")
                 val tags = readTagsArray(args.optJSONArray("tags"))
-                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                val status = ingestIncomingFromTavern(kind, fileName, bytes, incomingTags = tags)
-                lastDiagLog = "已接收：$fileName"
-                JSONObject().apply {
-                    put("ok", true)
-                    put("status", status)
+                val single = args.optBoolean("single", false)
+                val bytes = try {
+                    Base64.decode(b64, Base64.DEFAULT)
+                } catch (_: Exception) {
+                    null
+                }
+                if (bytes == null) {
+                    JSONObject().apply { put("ok", false); put("error", "invalid_base64") }
+                } else {
+                    val status = ingestIncomingFromTavern(
+                        kind = kind,
+                        fileName = fileName,
+                        bytes = bytes,
+                        incomingTags = tags,
+                        skipEmbeddedWorldBook = !single
+                    )
+                    lastDiagLog = "已接收：$fileName ($status)"
+                    if (status == "failed" || status == "empty") {
+                        JSONObject().apply {
+                            put("ok", false)
+                            put("status", status)
+                            put("error", "导入解析失败（格式不支持或内容为空）")
+                        }
+                    } else {
+                        JSONObject().apply {
+                            put("ok", true)
+                            put("status", status)
+                        }
+                    }
                 }
             }
 
@@ -1014,6 +1057,28 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
         }
     }
 
+    private fun mergeCategoriesIntoComponent(
+        compId: String,
+        rawTags: List<String>,
+        libRepo: ResourceLibraryRepository
+    ) {
+        if (rawTags.isEmpty()) return
+        val catManager = CategoryManager.getInstance(appContext)
+        val normTags = rawTags
+            .map { catManager.normalizePath(it) }
+            .filter { it.isNotEmpty() && it != "待整理" }
+            .distinct()
+        if (normTags.isEmpty()) return
+        for (p in normTags) {
+            catManager.addCategory(CategoryManager.SCOPE_COMPONENTS, p)
+        }
+        val cur = libRepo.getComponentById(compId) ?: return
+        val merged = (cur.categories + normTags).distinct()
+        if (merged.size != cur.categories.size) {
+            libRepo.setComponentCategories(compId, merged)
+        }
+    }
+
     private fun readExistingRawCode(
         module: String,
         existingId: String,
@@ -1069,7 +1134,8 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
         bytes: ByteArray,
         precomputedEmbeddedWbKeys: Set<String>? = null,
         deferThemeSave: Boolean = false,
-        incomingTags: List<String> = emptyList()
+        incomingTags: List<String> = emptyList(),
+        skipEmbeddedWorldBook: Boolean = true
     ): String {
         if (bytes.isEmpty()) return "empty"
         val vaultRepo = VaultRepository.getInstance(appContext)
@@ -1120,8 +1186,9 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             (incomingTags + extractThemeXiaTags(bytes)).distinct()
         } else incomingTags
 
-        // Avoid duplicate standalone worldbook if already embedded inside an existing Character Card
-        if (module == "worldbooks") {
+        // Avoid duplicate standalone worldbook during batch pull if already embedded inside an existing Character Card.
+        // Single explicit pushes (skipEmbeddedWorldBook = false) are always respected.
+        if (module == "worldbooks" && skipEmbeddedWorldBook) {
             val incKey = normKey(incomingDisplayName)
             val embeddedKeys = precomputedEmbeddedWbKeys ?: buildEmbeddedWorldBookKeys(libRepo)
             if (incKey in embeddedKeys) return "skipped_embedded"
@@ -1131,7 +1198,9 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             "characters" -> libRepo.getAllCharacters().map { it.id to it.name }
             "worldbooks" -> libRepo.getAllWorldBooks().map { it.id to it.name }
             "presets" -> libRepo.getAllPresets().map { it.id to it.name }
-            "components" -> libRepo.getAllComponents().map { it.id to it.name }
+            "components" -> libRepo.getAllComponents()
+                .filter { kind == "component" || it.type == kind }
+                .map { it.id to it.name }
             else -> emptyList()
         }
 
@@ -1153,6 +1222,8 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                     identicalFound = true
                     if (module == "themes" && allIncomingTags.isNotEmpty()) {
                         mergeCategoriesIntoTheme(m.first, allIncomingTags, vaultRepo, deferThemeSave)
+                    } else if (module == "components" && allIncomingTags.isNotEmpty()) {
+                        mergeCategoriesIntoComponent(m.first, allIncomingTags, libRepo)
                     }
                     break
                 }
@@ -1225,6 +1296,8 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             overwriteMatchedItem(module, exactMatch.first, fileName, bytes, vaultRepo, libRepo, deferThemeSave)
             if (module == "themes" && allIncomingTags.isNotEmpty()) {
                 mergeCategoriesIntoTheme(exactMatch.first, allIncomingTags, vaultRepo, deferThemeSave)
+            } else if (module == "components" && allIncomingTags.isNotEmpty()) {
+                mergeCategoriesIntoComponent(exactMatch.first, allIncomingTags, libRepo)
             }
             recordSyncLog(
                 direction = "pull_from_tavern",
@@ -1289,7 +1362,10 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
         }
 
         // 3. Brand new -> Import directly!
-        importAndGetId(module, fileName, bytes, vaultRepo, libRepo, deferThemeSave, allIncomingTags)
+        val importedId = importAndGetId(module, fileName, bytes, vaultRepo, libRepo, deferThemeSave, allIncomingTags)
+        if (importedId == null) {
+            return "failed"
+        }
         val tagInfo = if (allIncomingTags.isNotEmpty()) "（同步标签：${allIncomingTags.joinToString("、")}）" else ""
         recordSyncLog(
             direction = "pull_from_tavern",
@@ -1346,16 +1422,29 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 }
             }
             "worldbooks" -> {
-                libRepo.deleteWorldBook(existingId)
-                libRepo.importWorldBookFromText(String(bytes, Charsets.UTF_8), fileName)
+                val raw = String(bytes, Charsets.UTF_8)
+                if (!libRepo.updateWorldBookRawJson(existingId, raw)) {
+                    val oldCats = libRepo.getWorldBookById(existingId)?.categories ?: emptyList()
+                    libRepo.deleteWorldBook(existingId)
+                    val (rec, _, _) = libRepo.importWorldBookFromText(raw, fileName, allowEmpty = true)
+                    if (rec != null && oldCats.isNotEmpty()) libRepo.setWorldBookCategories(rec.id, oldCats)
+                }
             }
             "presets" -> {
-                libRepo.deletePreset(existingId)
-                libRepo.importPresetFromText(String(bytes, Charsets.UTF_8), fileName)
+                val raw = String(bytes, Charsets.UTF_8)
+                if (!libRepo.updatePresetRawJson(existingId, raw)) {
+                    libRepo.deletePreset(existingId)
+                    libRepo.importPresetFromText(raw, fileName)
+                }
             }
             "components" -> {
-                libRepo.deleteComponent(existingId)
-                libRepo.importComponentFromText(String(bytes, Charsets.UTF_8), fileName)
+                val raw = String(bytes, Charsets.UTF_8)
+                if (!libRepo.updateComponentRawText(existingId, raw)) {
+                    val oldCats = libRepo.getComponentById(existingId)?.categories ?: emptyList()
+                    libRepo.deleteComponent(existingId)
+                    val (rec, _, _) = libRepo.importComponentFromText(raw, fileName)
+                    if (rec != null && oldCats.isNotEmpty()) libRepo.setComponentCategories(rec.id, oldCats)
+                }
             }
         }
     }
@@ -1407,9 +1496,15 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                 )
             }
             "characters" -> libRepo.importCharacterFromBytes(bytes, fileName).first?.id
-            "worldbooks" -> libRepo.importWorldBookFromText(String(bytes, Charsets.UTF_8), fileName).first?.id
+            "worldbooks" -> libRepo.importWorldBookFromText(String(bytes, Charsets.UTF_8), fileName, allowEmpty = true).first?.id
             "presets" -> libRepo.importPresetFromText(String(bytes, Charsets.UTF_8), fileName).first?.id
-            "components" -> libRepo.importComponentFromText(String(bytes, Charsets.UTF_8), fileName).first?.id
+            "components" -> {
+                val id = libRepo.importComponentFromText(String(bytes, Charsets.UTF_8), fileName).first?.id
+                if (id != null && initialTags.isNotEmpty()) {
+                    mergeCategoriesIntoComponent(id, initialTags, libRepo)
+                }
+                id
+            }
             else -> null
         }
     }
