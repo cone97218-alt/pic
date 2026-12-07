@@ -451,12 +451,22 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         return true
     }
 
+    private fun renamedFileName(oldFileName: String, cleanName: String, defaultExt: String = ""): String {
+        val ext = oldFileName.substringAfterLast('.', "").takeIf { oldFileName.contains('.') && it.length <= 8 }
+            ?: defaultExt
+        val safeStem = cleanName.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().ifEmpty { "item" }
+        return if (ext.isNotEmpty()) "$safeStem.$ext" else safeStem
+    }
+
     fun renameWorldBook(id: String, newName: String): Boolean {
         val clean = newName.trim()
         if (clean.isEmpty()) return false
         synchronized(lock) {
             val cur = worldBooksMap[id] ?: return false
-            worldBooksMap[id] = cur.copy(name = clean)
+            worldBooksMap[id] = cur.copy(
+                name = clean,
+                fileName = renamedFileName(cur.fileName, clean, "json")
+            )
         }
         saveWorldBooksIndex()
         return true
@@ -467,7 +477,10 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         if (clean.isEmpty()) return false
         synchronized(lock) {
             val cur = presetsMap[id] ?: return false
-            presetsMap[id] = cur.copy(name = clean)
+            presetsMap[id] = cur.copy(
+                name = clean,
+                fileName = renamedFileName(cur.fileName, clean, "json")
+            )
         }
         savePresetsIndex()
         return true
@@ -478,7 +491,10 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         if (clean.isEmpty()) return false
         synchronized(lock) {
             val cur = componentsMap[id] ?: return false
-            componentsMap[id] = cur.copy(name = clean)
+            componentsMap[id] = cur.copy(
+                name = clean,
+                fileName = renamedFileName(cur.fileName, clean)
+            )
         }
         saveComponentsIndex()
         return true
@@ -1733,7 +1749,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         synchronized(lock) {
             val latest = worldBooksMap[id] ?: return false
             worldBooksMap[id] = latest.copy(
-                name = parsed.name.ifBlank { latest.name },
+                name = latest.name.ifBlank { parsed.name },
                 entryCount = parsed.entries.size,
                 constantCount = parsed.entries.count { it.constant },
                 totalChars = parsed.entries.sumOf { it.content.length },
@@ -2468,7 +2484,12 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
 
     fun updateComponentRawText(id: String, newRawText: String): Boolean {
         val cur = synchronized(lock) { componentsMap[id] } ?: return false
-        val parsed = ComponentParser.parse(newRawText, cur.fileName.ifBlank { cur.name }) ?: return false
+        val parseFileName = if (cur.name.isNotBlank()) {
+            renamedFileName(cur.fileName, cur.name)
+        } else {
+            cur.fileName.ifBlank { cur.name }
+        }
+        val parsed = ComponentParser.parse(newRawText, parseFileName) ?: return false
         val bytes = newRawText.trim().toByteArray(Charsets.UTF_8)
         val file = getComponentFile(cur)
         file.parentFile?.mkdirs()
@@ -2479,7 +2500,7 @@ class ResourceLibraryRepository private constructor(private val appContext: Cont
         synchronized(lock) {
             val latest = componentsMap[id] ?: return false
             componentsMap[id] = latest.copy(
-                name = parsed.name.ifBlank { latest.name },
+                name = latest.name.ifBlank { parsed.name },
                 type = parsed.type,
                 summary = parsed.summary,
                 urls = urls,
