@@ -92,7 +92,7 @@ object LinkedComponentPushHelper {
                                 }
                                 val hostThemeName = if (hostType == "theme") {
                                     com.stvault.app.core.VaultRepository.getInstance(activity)
-                                        .getSourceById(hostId)?.title?.trim().orEmpty()
+                                        .getSourceById(hostId)?.name?.trim().orEmpty()
                                 } else ""
                                 for (c in chosen) {
                                     val f = libRepo.getComponentFile(c)
