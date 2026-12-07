@@ -90,10 +90,17 @@ object LinkedComponentPushHelper {
                                         }
                                     }
                                 }
+                                val hostThemeName = if (hostType == "theme") {
+                                    com.stvault.app.core.VaultRepository.getInstance(activity)
+                                        .getSourceById(hostId)?.title?.trim().orEmpty()
+                                } else ""
                                 for (c in chosen) {
                                     val f = libRepo.getComponentFile(c)
                                     if (f.exists()) {
-                                        bridge.enqueueOutbox(c.type, c.name, c.fileName, f.readBytes())
+                                        val linked = if (c.type == "helper" && hostThemeName.isNotEmpty()) {
+                                            listOf(hostThemeName)
+                                        } else emptyList()
+                                        bridge.enqueueOutbox(c.type, c.name, c.fileName, f.readBytes(), linkedThemes = linked)
                                         count++
                                     }
                                 }

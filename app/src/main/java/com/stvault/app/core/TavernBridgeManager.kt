@@ -19,7 +19,8 @@ data class BridgeOutboxItem(
     val fileName: String,
     val sizeBytes: Long,
     val queuedAt: Long,
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val linkedThemes: List<String> = emptyList()
 )
 
 data class BridgePullConflict(
@@ -262,7 +263,8 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
         name: String,
         fileName: String,
         bytes: ByteArray,
-        tags: List<String> = emptyList()
+        tags: List<String> = emptyList(),
+        linkedThemes: List<String> = emptyList()
     ): BridgeOutboxItem {
         val id = "out_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val safeFile = File(outboxDir, id)
@@ -274,7 +276,8 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
             fileName = fileName,
             sizeBytes = bytes.size.toLong(),
             queuedAt = System.currentTimeMillis(),
-            tags = tags.filter { it.isNotBlank() }.distinct()
+            tags = tags.filter { it.isNotBlank() }.distinct(),
+            linkedThemes = linkedThemes.filter { it.isNotBlank() }.distinct()
         )
         synchronized(lock) {
             outboxMap[id] = item
@@ -735,6 +738,9 @@ class TavernBridgeManager private constructor(private val appContext: Context) {
                         put("bytes", item.sizeBytes)
                         if (item.tags.isNotEmpty()) {
                             put("tags", JSONArray(item.tags))
+                        }
+                        if (item.linkedThemes.isNotEmpty()) {
+                            put("linkedThemes", JSONArray(item.linkedThemes))
                         }
                     })
                 }
