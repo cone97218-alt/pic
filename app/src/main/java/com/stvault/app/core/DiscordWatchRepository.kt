@@ -96,12 +96,21 @@ class DiscordWatchRepository private constructor(private val appContext: Context
     fun hasUserToken(): Boolean = getUserToken().isNotEmpty()
 
     fun setUserToken(raw: String) {
-        val clean = raw.trim()
+        var clean = raw.trim()
             .removePrefix("\"")
             .removeSuffix("\"")
             .removePrefix("'")
             .removeSuffix("'")
             .trim()
+        if (clean.startsWith("Authorization:", ignoreCase = true)) {
+            clean = clean.substringAfter(':').trim()
+        }
+        if (clean.startsWith("Bearer ", ignoreCase = true)) {
+            clean = clean.substring(7).trim()
+        } else if (clean.startsWith("Bot ", ignoreCase = true)) {
+            clean = clean.substring(4).trim()
+        }
+        clean = clean.replace(Regex("[\\r\\n\\s]+"), "")
         tokenPrefs.edit().putString("dc_user_token", clean).apply()
     }
 
@@ -199,33 +208,54 @@ class DiscordWatchRepository private constructor(private val appContext: Context
      * Fetches the latest posts for a watched channel directly via Discord REST API using the user's
      * self-supplied token. Tries Forum thread search sorted by creation_time DESC first, and falls
      * back to standard text-channel messages if the channel is not a Forum.
+     *
+     * When [httpGet] is supplied (e.g. same-origin WebView fetch), it is used first so requests share
+     * the real Chromium TLS/cookie/header stack; returning code `-2` falls back to OkHttp.
      */
-    fun fetchChannelPostsViaToken(ch: WatchedChannel, token: String): Pair<List<ObservedPost>, String?> {
+    fun fetchChannelPostsViaToken(
+        ch: WatchedChannel,
+        token: String,
+        httpGet: ((url: String) -> Pair<Int, String>)? = null
+    ): Pair<List<ObservedPost>, String?> {
         val cleanToken = token.trim()
         if (cleanToken.isEmpty()) return emptyList<ObservedPost>() to "未配置 Token"
 
         fun executeGet(url: String, allowRetry429: Boolean = true): Pair<Int, String> {
-            val req = Request.Builder()
-                .url(url)
-                .get()
-                .header("Authorization", cleanToken)
-                .header("Accept", "application/json")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val code = resp.code
-                val body = resp.body?.string().orEmpty()
-                if (code == 429 && allowRetry429) {
-                    val waitSec = try {
-                        JSONObject(body).optDouble("retry_after", 2.0).coerceIn(0.8, 6.0)
-                    } catch (_: Exception) {
-                        2.0
-                    }
-                    try { Thread.sleep((waitSec * 1000).toLong() + 200L) } catch (_: InterruptedException) {}
-                    return executeGet(url, allowRetry429 = false)
-                }
-                return code to body
+            val pair = if (httpGet != null) {
+                val res = httpGet(url)
+                if (res.first == -2) null else res
+            } else {
+                null
             }
+            val (code, body) = if (pair != null) {
+                if (pair.first < 0) {
+                    throw java.io.IOException(pair.second.ifEmpty { "WebView 请求失败" })
+                }
+                pair
+            } else {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Authorization", cleanToken)
+                    .header("Accept", "application/json")
+                    .header("Origin", "https://discord.com")
+                    .header("Referer", "https://discord.com/channels/@me")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    resp.code to resp.body?.string().orEmpty()
+                }
+            }
+            if (code == 429 && allowRetry429) {
+                val waitSec = try {
+                    JSONObject(body).optDouble("retry_after", 2.0).coerceIn(0.8, 6.0)
+                } catch (_: Exception) {
+                    2.0
+                }
+                try { Thread.sleep((waitSec * 1000).toLong() + 200L) } catch (_: InterruptedException) {}
+                return executeGet(url, allowRetry429 = false)
+            }
+            return code to body
         }
 
         // Determine stop boundary: catch up to already-seen posts OR last sweep time (minus 15m safety margin).
